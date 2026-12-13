@@ -1,0 +1,14 @@
+{"id":"c1","file":"internal/router/router.go","find":"return path[len(prefix)] == '/'","replace":"return true","why":"prefix match ignores segment boundaries (/api matches /apix)"}
+{"id":"c2","file":"internal/auth/auth.go","find":"if pl.Exp == nil && p.RequireExp {","replace":"if false && pl.Exp == nil && p.RequireExp {","why":"require_exp check removed"}
+{"id":"c3","file":"internal/config/config.go","find":"\t\t\t\tt := true","replace":"\t\t\t\tt := false","why":"require_exp defaults to false"}
+{"id":"c4","file":"internal/config/config.go","find":"return a.RequireExp == nil || *a.RequireExp","replace":"return a.RequireExp != nil && *a.RequireExp","why":"unset require_exp means false in the handler"}
+{"id":"c5","file":"cmd/ferry/handler.go","find":"len(prior) > 0 && xff.PeerTrusted(pr.In.RemoteAddr, trusted)","replace":"len(prior) > 0","why":"client X-Forwarded-For forwarded from any peer"}
+{"id":"c6","file":"internal/xff/xff.go","find":"\t\tclient = a\n\t\tif !Contains(trusted, a) {\n\t\t\tbreak\n\t\t}","replace":"\t\tclient = a","why":"client IP becomes the leftmost (spoofable) XFF entry"}
+{"id":"c7","file":"cmd/ferry/handler.go","find":"xff.ClientIP(r.RemoteAddr, r.Header[\"X-Forwarded-For\"], s.trusted)","replace":"xff.ClientIP(r.RemoteAddr, r.Header[\"X-Forwarded-For\"], []netip.Prefix{netip.MustParsePrefix(\"0.0.0.0/0\")})","why":"rate-limit key trusts XFF from everyone"}
+{"id":"c8","file":"internal/balance/balance.go","find":"c := p.backends[(start+i)%n]\n\t\t\tif c.Healthy() {\n\t\t\t\tb = c\n\t\t\t\tbreak","replace":"c := p.backends[int((p.next.Add(1)-1)%uint64(n))]\n\t\t\t_ = start\n\t\t\tif c.Healthy() {\n\t\t\t\tb = c\n\t\t\t\tbreak","why":"reintroduce the round-robin pick race"}
+{"id":"c9","file":"cmd/ferry/handler.go","find":"if secs < 1 {","replace":"if secs < 0 {","why":"Retry-After 0 allowed"}
+{"id":"c10","file":"internal/balance/balance.go","find":"c.OnChange(b, err == nil, err)","replace":"c.OnChange(b, err == nil, nil)","why":"down log loses the probe error"}
+{"id":"c11","file":"cmd/ferry/handler.go","find":"if be.Healthy() {\n\t\t\t\tup = 1","replace":"if !be.Healthy() {\n\t\t\t\tup = 1","why":"ferry_backend_up inverted"}
+{"id":"c12","file":"internal/config/config.go","find":"\tc.Trusted = tp\n","replace":"\tc.Trusted = nil\n","why":"trusted_proxies parsed but dropped"}
+{"id":"c13","file":"cmd/ferry/handler.go","find":"\t\ttrusted: cfg.Trusted,\n","replace":"\t\ttrusted: nil,\n","why":"handler ignores trusted_proxies for the rate-limit key"}
+{"id":"c14","file":"internal/config/config.go","find":"if r.Auth.RequireExp != nil {\n\t\t\t\treturn fmt.Errorf","replace":"if false {\n\t\t\t\treturn fmt.Errorf","why":"require_exp on a non-jwt route silently accepted"}

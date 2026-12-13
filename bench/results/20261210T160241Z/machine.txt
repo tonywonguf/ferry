@@ -1,0 +1,11 @@
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 4800H with Radeon Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+CPU(s) scaling MHz:                      138%
+nproc: 16
+kernel: 6.12.118+deb13-amd64
+go binaries: static, GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+governor: schedutil
+load at start: 13.84 16.24 10.28 20/987 1033459
+load at end: 4.56 4.23 3.42 1/890 3245032

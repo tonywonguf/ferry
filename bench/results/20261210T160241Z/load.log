@@ -1,0 +1,120 @@
+16:12:32 run 1 direct before: busy 5%, loadavg 7.58 12.07 10.99
+16:12:44 run 1 direct after: loadavg 8.03 11.95 10.97
+18:24:39 run 1 direct@5000rps before: busy 3%, loadavg 2.47 3.57 3.95
+18:24:51 run 1 direct@5000rps after: loadavg 2.62 3.56 3.94
+18:24:52 run 1 tcp-relay before: busy 2%, loadavg 2.62 3.56 3.94
+18:25:04 run 1 tcp-relay after: loadavg 4.07 3.84 4.03
+18:25:05 run 1 tcp-relay@5000rps before: busy 2%, loadavg 3.74 3.77 4.01
+18:25:17 run 1 tcp-relay@5000rps after: loadavg 4.28 3.88 4.04
+18:51:59 run 1 ferry before: busy 5%, loadavg 2.01 2.56 3.43
+18:52:11 run 1 ferry after: loadavg 3.06 2.77 3.49
+18:52:12 run 1 ferry@5000rps before: busy 5%, loadavg 2.90 2.74 3.47
+18:52:24 run 1 ferry@5000rps after: loadavg 3.23 2.82 3.49
+19:03:35 run 1 ferry-jwt-rl before: busy 5%, loadavg 2.00 2.41 2.92
+19:03:47 run 1 ferry-jwt-rl after: loadavg 3.79 2.78 3.03
+19:05:38 run 1 ferry-jwt-rl@5000rps before: busy 5%, loadavg 2.47 2.64 2.95
+19:05:50 run 1 ferry-jwt-rl@5000rps after: loadavg 2.78 2.70 2.97
+19:19:42 run 1 direct-h2c-grpc before: busy 4%, loadavg 2.56 2.54 2.73
+19:19:54 run 1 direct-h2c-grpc after: loadavg 3.80 2.81 2.81
+19:22:45 run 1 direct-h2c-grpc@5000rps before: busy 5%, loadavg 1.42 2.16 2.56
+19:22:57 run 1 direct-h2c-grpc@5000rps after: loadavg 1.97 2.26 2.59
+19:33:08 run 1 ferry-h2c-grpc before: busy 5%, loadavg 2.01 2.18 2.38
+19:33:20 run 1 ferry-h2c-grpc after: loadavg 3.06 2.40 2.45
+19:37:31 run 1 ferry-h2c-grpc@5000rps before: busy 3%, loadavg 2.10 2.32 2.40
+19:37:43 run 1 ferry-h2c-grpc@5000rps after: loadavg 2.83 2.46 2.45
+19:37:44 run 2 direct before: busy 2%, loadavg 2.83 2.46 2.45
+19:37:57 run 2 direct after: loadavg 3.94 2.71 2.53
+19:37:58 run 2 direct@5000rps before: busy 0%, loadavg 3.94 2.71 2.53
+19:38:10 run 2 direct@5000rps after: loadavg 3.57 2.69 2.53
+19:38:11 run 2 tcp-relay before: busy 0%, loadavg 3.57 2.69 2.53
+19:38:23 run 2 tcp-relay after: loadavg 5.10 3.05 2.64
+19:38:24 run 2 tcp-relay@5000rps before: busy 0%, loadavg 4.69 3.00 2.63
+19:38:36 run 2 tcp-relay@5000rps after: loadavg 4.51 3.02 2.64
+19:38:37 run 2 ferry before: busy 0%, loadavg 4.51 3.02 2.64
+19:38:49 run 2 ferry after: loadavg 4.87 3.18 2.70
+19:38:50 run 2 ferry@5000rps before: busy 0%, loadavg 4.87 3.18 2.70
+19:39:02 run 2 ferry@5000rps after: loadavg 4.80 3.22 2.72
+19:39:03 run 2 ferry-jwt-rl before: busy 1%, loadavg 4.80 3.22 2.72
+19:39:15 run 2 ferry-jwt-rl after: loadavg 5.19 3.37 2.78
+19:39:16 run 2 ferry-jwt-rl@5000rps before: busy 0%, loadavg 5.19 3.37 2.78
+19:39:28 run 2 ferry-jwt-rl@5000rps after: loadavg 4.86 3.36 2.78
+19:39:39 run 2 direct-h2c-grpc before: busy 4%, loadavg 3.78 3.20 2.73
+19:39:51 run 2 direct-h2c-grpc after: loadavg 4.76 3.42 2.81
+19:41:52 run 2 direct-h2c-grpc@5000rps before: busy 3%, loadavg 2.57 2.95 2.71
+19:42:04 run 2 direct-h2c-grpc@5000rps after: loadavg 3.03 3.04 2.74
+19:43:55 run 2 ferry-h2c-grpc before: busy 5%, loadavg 2.09 2.66 2.63
+19:44:07 run 2 ferry-h2c-grpc after: loadavg 3.03 2.83 2.69
+19:44:08 run 2 ferry-h2c-grpc@5000rps before: busy 5%, loadavg 3.03 2.83 2.69
+19:44:20 run 2 ferry-h2c-grpc@5000rps after: loadavg 3.37 2.92 2.72
+19:45:21 run 3 direct before: busy 5%, loadavg 2.66 2.79 2.69
+19:45:33 run 3 direct after: loadavg 4.03 3.07 2.78
+19:46:14 run 3 direct@5000rps before: busy 5%, loadavg 2.62 2.83 2.71
+19:46:26 run 3 direct@5000rps after: loadavg 2.59 2.82 2.71
+19:46:27 run 3 tcp-relay before: busy 4%, loadavg 2.59 2.82 2.71
+19:46:39 run 3 tcp-relay after: loadavg 5.95 3.55 2.95
+19:48:40 run 3 tcp-relay@5000rps before: busy 5%, loadavg 2.00 2.83 2.76
+19:48:52 run 3 tcp-relay@5000rps after: loadavg 2.24 2.85 2.77
+19:49:33 run 3 ferry before: busy 5%, loadavg 2.13 2.76 2.74
+19:49:45 run 3 ferry after: loadavg 3.79 3.10 2.85
+19:50:46 run 3 ferry@5000rps before: busy 5%, loadavg 2.39 2.83 2.77
+19:50:58 run 3 ferry@5000rps after: loadavg 2.87 2.92 2.80
+19:52:29 run 3 ferry-jwt-rl before: busy 5%, loadavg 2.14 2.64 2.72
+19:52:42 run 3 ferry-jwt-rl after: loadavg 2.73 2.75 2.75
+19:52:43 run 3 ferry-jwt-rl@5000rps before: busy 5%, loadavg 2.73 2.75 2.75
+19:52:55 run 3 ferry-jwt-rl@5000rps after: loadavg 2.93 2.80 2.77
+19:53:46 run 3 direct-h2c-grpc before: busy 4%, loadavg 2.24 2.64 2.71
+19:53:58 run 3 direct-h2c-grpc after: loadavg 2.99 2.78 2.76
+19:54:59 run 3 direct-h2c-grpc@5000rps before: busy 5%, loadavg 2.58 2.71 2.74
+19:55:11 run 3 direct-h2c-grpc@5000rps after: loadavg 2.76 2.75 2.75
+19:56:12 run 3 ferry-h2c-grpc before: busy 4%, loadavg 2.15 2.59 2.69
+19:56:24 run 3 ferry-h2c-grpc after: loadavg 2.76 2.70 2.73
+19:57:15 run 3 ferry-h2c-grpc@5000rps before: busy 0%, loadavg 2.08 2.53 2.67
+19:57:27 run 3 ferry-h2c-grpc@5000rps after: loadavg 2.38 2.58 2.68
+19:57:28 run 4 direct before: busy 0%, loadavg 2.38 2.58 2.68
+19:57:40 run 4 direct after: loadavg 4.06 2.95 2.80
+19:57:41 run 4 direct@5000rps before: busy 0%, loadavg 4.06 2.95 2.80
+19:57:53 run 4 direct@5000rps after: loadavg 3.66 2.90 2.79
+19:57:54 run 4 tcp-relay before: busy 0%, loadavg 3.66 2.90 2.79
+19:58:06 run 4 tcp-relay after: loadavg 6.02 3.46 2.97
+19:58:07 run 4 tcp-relay@5000rps before: busy 1%, loadavg 6.02 3.46 2.97
+19:58:19 run 4 tcp-relay@5000rps after: loadavg 5.26 3.38 2.95
+19:58:20 run 4 ferry before: busy 0%, loadavg 4.84 3.32 2.94
+19:58:32 run 4 ferry after: loadavg 5.16 3.44 2.98
+19:58:33 run 4 ferry@5000rps before: busy 4%, loadavg 5.16 3.44 2.98
+19:58:45 run 4 ferry@5000rps after: loadavg 4.61 3.40 2.97
+19:58:46 run 4 ferry-jwt-rl before: busy 0%, loadavg 4.61 3.40 2.97
+19:58:58 run 4 ferry-jwt-rl after: loadavg 5.35 3.60 3.05
+19:58:59 run 4 ferry-jwt-rl@5000rps before: busy 1%, loadavg 5.35 3.60 3.05
+19:59:11 run 4 ferry-jwt-rl@5000rps after: loadavg 4.65 3.54 3.03
+19:59:12 run 4 direct-h2c-grpc before: busy 0%, loadavg 4.65 3.54 3.03
+19:59:24 run 4 direct-h2c-grpc after: loadavg 4.87 3.62 3.07
+19:59:25 run 4 direct-h2c-grpc@5000rps before: busy 0%, loadavg 4.56 3.58 3.05
+19:59:37 run 4 direct-h2c-grpc@5000rps after: loadavg 4.09 3.51 3.04
+19:59:38 run 4 ferry-h2c-grpc before: busy 0%, loadavg 4.09 3.51 3.04
+19:59:50 run 4 ferry-h2c-grpc after: loadavg 4.30 3.58 3.07
+19:59:51 run 4 ferry-h2c-grpc@5000rps before: busy 0%, loadavg 4.30 3.58 3.07
+20:00:03 run 4 ferry-h2c-grpc@5000rps after: loadavg 4.41 3.63 3.09
+20:00:04 run 5 direct before: busy 3%, loadavg 4.41 3.63 3.09
+20:00:16 run 5 direct after: loadavg 5.60 3.93 3.20
+20:00:17 run 5 direct@5000rps before: busy 0%, loadavg 5.60 3.93 3.20
+20:00:29 run 5 direct@5000rps after: loadavg 5.05 3.87 3.18
+20:00:30 run 5 tcp-relay before: busy 0%, loadavg 4.72 3.82 3.17
+20:00:42 run 5 tcp-relay after: loadavg 6.08 4.14 3.28
+20:00:43 run 5 tcp-relay@5000rps before: busy 0%, loadavg 6.08 4.14 3.28
+20:00:55 run 5 tcp-relay@5000rps after: loadavg 5.31 4.06 3.27
+20:00:56 run 5 ferry before: busy 0%, loadavg 5.31 4.06 3.27
+20:01:09 run 5 ferry after: loadavg 5.79 4.21 3.33
+20:01:10 run 5 ferry@5000rps before: busy 0%, loadavg 5.33 4.14 3.31
+20:01:22 run 5 ferry@5000rps after: loadavg 4.82 4.07 3.30
+20:01:23 run 5 ferry-jwt-rl before: busy 0%, loadavg 4.82 4.07 3.30
+20:01:35 run 5 ferry-jwt-rl after: loadavg 6.13 4.39 3.41
+20:01:36 run 5 ferry-jwt-rl@5000rps before: busy 0%, loadavg 6.13 4.39 3.41
+20:01:48 run 5 ferry-jwt-rl@5000rps after: loadavg 5.57 4.33 3.40
+20:01:49 run 5 direct-h2c-grpc before: busy 2%, loadavg 5.57 4.33 3.40
+20:02:01 run 5 direct-h2c-grpc after: loadavg 5.19 4.31 3.41
+20:02:02 run 5 direct-h2c-grpc@5000rps before: busy 0%, loadavg 5.19 4.31 3.41
+20:02:14 run 5 direct-h2c-grpc@5000rps after: loadavg 4.63 4.22 3.39
+20:02:15 run 5 ferry-h2c-grpc before: busy 0%, loadavg 4.26 4.15 3.37
+20:02:27 run 5 ferry-h2c-grpc after: loadavg 4.54 4.21 3.40
+20:02:28 run 5 ferry-h2c-grpc@5000rps before: busy 0%, loadavg 4.54 4.21 3.40
+20:02:40 run 5 ferry-h2c-grpc@5000rps after: loadavg 4.56 4.23 3.42
