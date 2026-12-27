@@ -42,10 +42,10 @@ func TestProxy200(t *testing.T) {
 	if _, body, _ := get(t, c, f.url("/api/headers"), map[string]string{"X-Forwarded-For": "6.6.6.6"}); body != "127.0.0.1" {
 		t.Errorf("untrusted XFF: backend saw %q, want only 127.0.0.1", body)
 	}
-	code, body, _ := get(t, c, f.url("/metrics"), nil)
+	body := f.metrics(t)
 	for _, want := range []string{`ferry_requests_total{route="api",code="200"} 3`, `ferry_requests_total{route="unmatched",code="404"} 1`,
 		`ferry_backend_up{pool="p",backend="http://` + be.addr + `"} 1`} {
-		if code != 200 || !strings.Contains(body, want) {
+		if !strings.Contains(body, want) {
 			t.Errorf("metrics missing %q:\n%s", want, body)
 		}
 	}
@@ -163,14 +163,9 @@ func TestFailoverOnKill(t *testing.T) {
 	downRe := regexp.MustCompile(`ferry_backend_up\{pool="p",backend="http://` + regexp.QuoteMeta(b.addr) + `"\} 0`)
 	var downAt time.Time
 	for time.Since(killAt) < 5*time.Second {
-		resp, err := http.Get(f.url("/metrics"))
-		if err == nil {
-			bb, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if downRe.Match(bb) {
-				downAt = time.Now()
-				break
-			}
+		if downRe.MatchString(f.metrics(t)) {
+			downAt = time.Now()
+			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

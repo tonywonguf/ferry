@@ -193,13 +193,14 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 // Unwrap lets http.ResponseController reach Flush and other optional methods.
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+// ServeMetrics writes the metrics page of the admin listener.
+func (s *Server) ServeMetrics(w http.ResponseWriter, r *http.Request) {
+	s.Metrics.ServeHTTP(w, r)
+	s.writeBackendUp(w)
+}
+
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/metrics" {
-		s.Metrics.ServeHTTP(rw, r)
-		s.writeBackendUp(rw)
-		return
-	}
 	start := s.now()
 	route, err := s.router.Match(r.Host, r.URL)
 	if err != nil {

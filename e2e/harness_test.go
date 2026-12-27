@@ -234,6 +234,18 @@ func (f *ferry) reload(t *testing.T, cfg string) {
 	}
 }
 
+var metricsRe = regexp.MustCompile(`metrics on (\S+)`)
+
+// metrics reads the metrics page from the admin listener.
+func (f *ferry) metrics(t *testing.T) string {
+	t.Helper()
+	code, body, _ := get(t, client(), "http://"+f.log.match(t, metricsRe, 5*time.Second)+"/metrics", nil)
+	if code != 200 {
+		t.Fatalf("metrics: status %d", code)
+	}
+	return body
+}
+
 func (f *ferry) url(path string) string { return "http://" + f.addr + path }
 
 // get does one request and returns the status, body and headers.
@@ -264,5 +276,5 @@ func cfgJSON(extra string, backends []string, routes string) string {
 	for i, b := range backends {
 		q[i] = `"http://` + b + `"`
 	}
-	return `{"listen":"127.0.0.1:0",` + extra + `"pools":{"p":{"backends":[` + strings.Join(q, ",") + `]}},"routes":` + routes + `}`
+	return `{"listen":"127.0.0.1:0","admin_listen":"127.0.0.1:0",` + extra + `"pools":{"p":{"backends":[` + strings.Join(q, ",") + `]}},"routes":` + routes + `}`
 }

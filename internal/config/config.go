@@ -39,6 +39,9 @@ const (
 // Config is the top-level configuration.
 type Config struct {
 	Listen string `json:"listen"`
+	// AdminListen serves /metrics. Empty means that nothing serves it. The page
+	// names every backend, so this address must not be public.
+	AdminListen string `json:"admin_listen"`
 	// TLS enables TLS termination (and optional mTLS) on the listener.
 	TLS *TLS `json:"tls"`
 	// H2C serves unencrypted HTTP/2 (prior knowledge) next to HTTP/1.1 on a
