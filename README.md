@@ -104,18 +104,18 @@ backend gets a request, when to try another one, and when to refuse.
 - **A pool lives longer than a configuration.** A reload changes the settings
   of a pool, not its state.
 
-Rejected, with numbers in [the design document](openspec/changes/stay-up/design.md):
+Rejected, with numbers in [the design document](openspec/changes/archive/2026-12-27-stay-up/design.md):
 an own HTTP/1.1 client (12 percent less CPU on a normal clock, for 440 lines
 that own connections), a limit that ferry finds itself, and hedged requests.
 
 | Capability | Spec | Code | Tests |
 |---|---|---|---|
-| One reading of a path | [request-routing](openspec/changes/stay-up/specs/request-routing/spec.md) | `internal/router` | `FuzzMatch`, `TestOnePath` |
-| Retries, budget, health, reload | [failure-handling](openspec/changes/stay-up/specs/failure-handling/spec.md) | `internal/upstream`, `internal/balance` | `TestRepeatRule`, `TestWhoIsToBlame`, `TestKillLosesNoGET`, `TestPOSTIsSentOnce`, `TestNoRetryStorm`, `TestReloadKeepsHealth` |
-| `peak_ewma` | [load-balancing](openspec/changes/stay-up/specs/load-balancing/spec.md) | `internal/balance/latency.go` | `TestStrategies`, `TestPeakEWMA` |
-| `max_inflight` | [overload-control](openspec/changes/stay-up/specs/overload-control/spec.md) | `internal/balance/line.go`, `lease.go` | `TestOverload`, `TestLine`, `TestOverloadIsRefusedEarly`, `TestSlowUploadsHoldNoSlot` |
-| Stop without a cut request | [lifecycle](openspec/changes/stay-up/specs/lifecycle/spec.md) | `cmd/ferry/main.go` | `TestSIGTERM...` |
-| Numbers | [benchmark](openspec/changes/stay-up/specs/benchmark/spec.md) | `bench/` | `bench/openloop`, `bench/cmd/table` |
+| One reading of a path | [request-routing](openspec/specs/request-routing/spec.md) | `internal/router` | `FuzzMatch`, `TestOnePath` |
+| Retries, budget, health, reload | [failure-handling](openspec/specs/failure-handling/spec.md) | `internal/upstream`, `internal/balance` | `TestRepeatRule`, `TestWhoIsToBlame`, `TestKillLosesNoGET`, `TestPOSTIsSentOnce`, `TestNoRetryStorm`, `TestReloadKeepsHealth` |
+| `peak_ewma` | [load-balancing](openspec/specs/load-balancing/spec.md) | `internal/balance/latency.go` | `TestStrategies`, `TestPeakEWMA` |
+| `max_inflight` | [overload-control](openspec/specs/overload-control/spec.md) | `internal/balance/line.go`, `lease.go` | `TestOverload`, `TestLine`, `TestOverloadIsRefusedEarly`, `TestSlowUploadsHoldNoSlot` |
+| Stop without a cut request | [lifecycle](openspec/specs/lifecycle/spec.md) | `cmd/ferry/main.go` | `TestSIGTERM...` |
+| Numbers | [benchmark](openspec/specs/benchmark/spec.md) | `bench/` | `bench/openloop`, `bench/cmd/table` |
 
 ## Config example
 
