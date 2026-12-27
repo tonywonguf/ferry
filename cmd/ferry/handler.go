@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
@@ -153,6 +155,13 @@ func newProxy(target *url.URL, tr http.RoundTripper, flush time.Duration, truste
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.Host = pr.In.Host
+			// The library cuts the parts of a query that it cannot parse. ferry
+			// does not use the query, so the backend gets what the client wrote.
+			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
+			if up := pr.Out.Header.Get("Upgrade"); up != "" && !strings.EqualFold(up, "websocket") {
+				pr.Out.Header.Del("Upgrade")
+				pr.Out.Header.Del("Connection")
+			}
 			dropAliases(pr.Out.Header)
 			if prior := pr.In.Header["X-Forwarded-For"]; len(prior) > 0 && xff.PeerTrusted(pr.In.RemoteAddr, trusted) {
 				pr.Out.Header["X-Forwarded-For"] = append([]string(nil), prior...)
@@ -191,7 +200,7 @@ type statusWriter struct {
 }
 
 func (w *statusWriter) WriteHeader(code int) {
-	if !w.wrote {
+	if !w.wrote && code >= 200 { // a 1xx answer is not the final one
 		w.status, w.wrote = code, true
 	}
 	w.ResponseWriter.WriteHeader(code)
@@ -202,6 +211,15 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 		w.status, w.wrote = http.StatusOK, true
 	}
 	return w.ResponseWriter.Write(b)
+}
+
+// Hijack notes that a tunnel starts. The reverse proxy writes the 101 itself.
+func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.status, w.wrote = http.StatusSwitchingProtocols, true
+	}
+	return c, rw, err
 }
 
 // Unwrap lets http.ResponseController reach Flush and other optional methods.
@@ -228,8 +246,9 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w := &statusWriter{ResponseWriter: rw, status: http.StatusOK}
+	// Deferred, because the reverse proxy panics when an answer breaks midway.
+	defer func() { s.Metrics.Observe(route.Name, w.status, s.now().Sub(start)) }()
 	s.serve(w, r, s.routes[route.Name])
-	s.Metrics.Observe(route.Name, w.status, s.now().Sub(start))
 }
 
 func (s *Server) serve(w *statusWriter, r *http.Request, rs *routeState) {

@@ -39,6 +39,9 @@ not claimed. Every number in this file comes from a test or from
 - **Bounded clients**: 64 KiB of headers, 100 HTTP/2 streams for each
   connection, and one rate-limit bucket for each IPv4 address or IPv6 /64.
   A limiter keeps at most 200,000 buckets.
+- **Transparent**: the path and the query pass as the client wrote them, 1xx
+  answers pass, ferry never adds or removes a compression, and only
+  `Upgrade: websocket` opens a tunnel.
 - **Hot reload**: SIGHUP re-reads the file. A valid file swaps the routing
   state atomically. Requests in flight finish on the old state. An invalid
   file is logged and the old config keeps serving.
