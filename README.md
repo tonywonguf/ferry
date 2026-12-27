@@ -77,6 +77,43 @@ not claimed. Every number in this file comes from a test or from
 - **Metrics**: `GET /metrics` on `admin_listen` in the Prometheus text format: request counts
   by route and code, a latency histogram per route, backend health.
 
+## Design
+
+```mermaid
+flowchart LR
+  C[client] --> S["net/http server<br>TLS, HTTP/1.1, HTTP/2"]
+  S --> P["path rule<br>and route"] --> A[JWT] --> L[rate limit] --> R["httputil.<br>ReverseProxy"]
+  R --> U["upstream.Transport<br>pick, try, learn, repeat"]
+  U <--> B[("balance.Pool<br>health, latency,<br>slots and line, budget")]
+  U --> T["net/http Transport<br>connections"] --> W[backends]
+  H[health checks] --> B
+```
+
+Go's net/http parses and writes all HTTP. ferry adds the decisions: which
+backend gets a request, when to try another one, and when to refuse.
+
+- **One place for failures.** `internal/upstream` is an `http.RoundTripper`. It
+  is the only place that sees a failed attempt before the client gets a byte.
+- **One mutex for each pool.** `internal/balance` keeps all state of a pool. The
+  work under the mutex is less than 1 µs.
+- **A backend is blamed only for its own faults.** A client that sends a bad
+  body, uploads slowly or goes away changes no health, no latency and no slot.
+- **A pool lives longer than a configuration.** A reload changes the settings
+  of a pool, not its state.
+
+Rejected, with numbers in [the design document](openspec/changes/stay-up/design.md):
+an own HTTP/1.1 client (12 percent less CPU on a normal clock, for 440 lines
+that own connections), a limit that ferry finds itself, and hedged requests.
+
+| Capability | Spec | Code | Tests |
+|---|---|---|---|
+| One reading of a path | [request-routing](openspec/changes/stay-up/specs/request-routing/spec.md) | `internal/router` | `FuzzMatch`, `TestOnePath` |
+| Retries, budget, health, reload | [failure-handling](openspec/changes/stay-up/specs/failure-handling/spec.md) | `internal/upstream`, `internal/balance` | `TestRepeatRule`, `TestWhoIsToBlame`, `TestKillLosesNoGET`, `TestPOSTIsSentOnce`, `TestNoRetryStorm`, `TestReloadKeepsHealth` |
+| `peak_ewma` | [load-balancing](openspec/changes/stay-up/specs/load-balancing/spec.md) | `internal/balance/latency.go` | `TestStrategies`, `TestPeakEWMA` |
+| `max_inflight` | [overload-control](openspec/changes/stay-up/specs/overload-control/spec.md) | `internal/balance/line.go`, `lease.go` | `TestOverload`, `TestLine`, `TestOverloadIsRefusedEarly`, `TestSlowUploadsHoldNoSlot` |
+| Stop without a cut request | [lifecycle](openspec/changes/stay-up/specs/lifecycle/spec.md) | `cmd/ferry/main.go` | `TestSIGTERM...` |
+| Numbers | [benchmark](openspec/changes/stay-up/specs/benchmark/spec.md) | `bench/` | `bench/openloop`, `bench/cmd/table` |
+
 ## Config example
 
 ```json
@@ -244,6 +281,11 @@ What ferry does not do:
 - A POST that was sent on a connection that breaks gets a 502. ferry cannot
   know if the backend did the work.
 - Hedged requests and a retry after a 503 of the backend are not there.
+- `max_inflight` is a number that the operator must know. Without it an overload
+  goes to the backends.
+- `peak_ewma` sees HTTP status codes, not gRPC errors in trailers. It is no
+  help when cheap and expensive requests share a pool.
+- A backend that decodes a path two times can still read another path.
 - JWT: HS256 only (no RS256 or ES256, no JWKS), no `aud` or `iss` checks.
 - Rate limits are per process; there is no shared store across instances.
 - `X-Forwarded-Host` and `X-Forwarded-Proto` always describe the request that

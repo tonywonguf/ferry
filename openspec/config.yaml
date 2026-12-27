@@ -1,0 +1,5 @@
+schema: spec-driven
+context: |
+  ferry is an L7 proxy in Go. The proxy uses only the standard library.
+  Each number in the README comes from a script in bench/ and raw results in bench/results/.
+  Keep it small: one person must be able to explain each part from memory.
