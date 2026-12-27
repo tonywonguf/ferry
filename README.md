@@ -36,6 +36,9 @@ not claimed. Every number in this file comes from a test or from
   Backends can be HTTP/1.1, h2c, or h2 over TLS.
 - **gRPC pass-through**: `application/grpc*` requests are streamed without
   buffering (flush on every write), and trailers pass through.
+- **Bounded clients**: 64 KiB of headers, 100 HTTP/2 streams for each
+  connection, and one rate-limit bucket for each IPv4 address or IPv6 /64.
+  A limiter keeps at most 200,000 buckets.
 - **Hot reload**: SIGHUP re-reads the file. A valid file swaps the routing
   state atomically. Requests in flight finish on the old state. An invalid
   file is logged and the old config keeps serving.

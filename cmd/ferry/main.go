@@ -112,7 +112,13 @@ func newHTTPServer(rel *Reloader) *http.Server {
 		Handler:           rel,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       90 * time.Second,
-		TLSConfig:         rel.TLSConfig(),
+		MaxHeaderBytes:    64 << 10,
+		HTTP2: &http.HTTP2Config{
+			MaxConcurrentStreams: 100,
+			SendPingTimeout:      30 * time.Second, // finds clients that are gone
+			WriteByteTimeout:     30 * time.Second, // and clients that do not read
+		},
+		TLSConfig: rel.TLSConfig(),
 	}
 	var p http.Protocols
 	p.SetHTTP1(true)

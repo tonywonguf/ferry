@@ -16,6 +16,7 @@ func newTransport(pc config.Pool) (*http.Transport, error) {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 0, // gRPC streams may stay quiet for long
+		HTTP2:                 &http.HTTP2Config{SendPingTimeout: 30 * time.Second},
 	}
 	var p http.Protocols
 	switch pc.Protocol {

@@ -78,6 +78,17 @@ func ClientIP(remoteAddr string, header []string, trusted []netip.Prefix) string
 	return client.String()
 }
 
+// ClientKey returns the rate-limit key of a client: its IPv4 address, or its
+// IPv6 /64 network, because one IPv6 host owns all addresses of a /64.
+func ClientKey(remoteAddr string, header []string, trusted []netip.Prefix) string {
+	ip := ClientIP(remoteAddr, header, trusted)
+	if a, err := netip.ParseAddr(ip); err == nil && a.Is6() {
+		p, _ := a.WithZone("").Prefix(64)
+		return p.String()
+	}
+	return ip
+}
+
 // parseHop reads one X-Forwarded-For entry: an address, optionally with a
 // port ("192.0.2.1:80", "[2001:db8::1]:80").
 func parseHop(s string) (netip.Addr, bool) {
