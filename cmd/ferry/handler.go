@@ -241,11 +241,9 @@ func (s *Server) serve(w *statusWriter, r *http.Request, rs *routeState) {
 		subject = "cert:" + cert // a verified client certificate wins as the limit key
 	}
 	if rs.limiter != nil {
-		key := rs.route.Name + "|"
-		if subject != "" {
-			key += subject
-		} else {
-			key += "ip:" + xff.ClientIP(r.RemoteAddr, r.Header["X-Forwarded-For"], s.trusted)
+		key := subject
+		if key == "" {
+			key = "ip:" + xff.ClientKey(r.RemoteAddr, r.Header["X-Forwarded-For"], s.trusted)
 		}
 		if ok, wait := rs.limiter.Allow(key); !ok {
 			secs := int(math.Ceil(wait.Seconds()))

@@ -65,3 +65,21 @@ func TestPeerTrusted(t *testing.T) {
 		t.Error("empty list must trust nobody")
 	}
 }
+
+func TestClientKey(t *testing.T) {
+	proxy := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	for _, tc := range []struct{ remote, header, want string }{
+		{"192.0.2.7:1", "", "192.0.2.7"},
+		{"[2001:db8:1:2:3:4:5:6]:1", "", "2001:db8:1:2::/64"},
+		{"[2001:db8:1:2:ffff::9]:1", "", "2001:db8:1:2::/64"},
+		{"[2001:db8:1:3::9]:1", "", "2001:db8:1:3::/64"},
+		{"[::ffff:192.0.2.7]:1", "", "192.0.2.7"},
+		{"[fe80::1%eth0]:1", "", "fe80::/64"},
+		{"10.0.0.1:1", "2001:db8:1:2::77", "2001:db8:1:2::/64"},
+		{"pipe", "", "pipe"},
+	} {
+		if got := ClientKey(tc.remote, []string{tc.header}, proxy); got != tc.want {
+			t.Errorf("ClientKey(%s, %q) = %s, want %s", tc.remote, tc.header, got, tc.want)
+		}
+	}
+}

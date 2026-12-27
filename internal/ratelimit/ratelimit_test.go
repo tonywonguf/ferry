@@ -79,29 +79,74 @@ func TestDefaultClock(t *testing.T) {
 	}
 }
 
-func TestPrune(t *testing.T) {
+// A bucket is forgotten only when it is full again, so forgetting it changes
+// nothing for the client.
+func TestIdleKeysAreForgotten(t *testing.T) {
 	c := &clock{t: time.Unix(0, 0)}
-	l := New(1, 1, c.now)
-	for i := 0; i < pruneAbove; i++ {
+	l := New(2, 10, c.now) // full again after 5 s
+	for i := range 1000 {
 		l.Allow(fmt.Sprint(i))
 	}
-	if l.Len() != pruneAbove {
-		t.Fatalf("len = %d", l.Len())
+	for range 10 {
+		l.Allow("busy")
 	}
-	c.advance(time.Minute) // all buckets are full again
-	l.Allow("new")
+	if l.Len() != 1001 {
+		t.Fatalf("len = %d, want 1001", l.Len())
+	}
+	for range 3 { // busy takes 2 tokens each second and stays empty
+		c.advance(2500 * time.Millisecond)
+		for i := range 6 {
+			if ok, _ := l.Allow("busy"); ok != (i < 5) {
+				t.Fatalf("request %d of the busy key: ok = %v", i, ok)
+			}
+		}
+	}
+	if l.Len() != 1001 { // the idle keys are full now, but still in the old map
+		t.Fatalf("len after 7.5 s = %d, want 1001", l.Len())
+	}
+	c.advance(2500 * time.Millisecond)
+	l.Allow("busy")
 	if l.Len() != 1 {
-		t.Fatalf("len after prune = %d, want 1", l.Len())
+		t.Fatalf("len after 10 s = %d, want only the busy key", l.Len())
 	}
-	// busy buckets survive pruning
-	l2 := New(1, 1, c.now)
-	l2.Allow("busy")
-	for i := 0; i < pruneAbove-1; i++ {
-		l2.Allow(fmt.Sprint(i))
+}
+
+// With a slow refill nothing is full again for hours. The number of keys still
+// has a bound, and the newest keys keep their buckets.
+func TestKeysAreBounded(t *testing.T) {
+	c := &clock{t: time.Unix(0, 0)}
+	l := New(0.001, 1, c.now)
+	for i := range 3 * maxKeys {
+		l.Allow(fmt.Sprint(i))
+		if l.Len() > 2*maxKeys {
+			t.Fatalf("len = %d after %d keys", l.Len(), i)
+		}
 	}
-	l2.Allow("trigger")
-	if ok, _ := l2.Allow("busy"); ok {
-		t.Fatal("busy key lost its state")
+	for i := 2 * maxKeys; i < 3*maxKeys; i++ {
+		if ok, _ := l.Allow(fmt.Sprint(i)); ok {
+			t.Fatalf("key %d lost its bucket", i)
+		}
+	}
+}
+
+// One more key must cost the same with 100,000 busy keys as with 100.
+func BenchmarkNewKey(b *testing.B) {
+	for _, n := range []int{100, 100_000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			c := &clock{t: time.Unix(0, 0)}
+			l := New(0.001, 1, c.now)
+			for i := range n {
+				l.Allow(fmt.Sprint(i))
+			}
+			keys := make([]string, b.N)
+			for i := range keys {
+				keys[i] = fmt.Sprint("new", i)
+			}
+			b.ResetTimer()
+			for _, k := range keys {
+				l.Allow(k)
+			}
+		})
 	}
 }
 
