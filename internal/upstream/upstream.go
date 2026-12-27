@@ -83,12 +83,15 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			lease.Answered(took(start, body), resp.StatusCode >= 500)
 			return resp, nil
 		}
-		// The first two are not the fault of the backend.
+		// The first three are not the fault of the backend.
 		if req.Context().Err() != nil {
 			return nil, err
 		}
 		if body != nil && body.broken.Load() {
 			return nil, ErrClient
+		}
+		if !connectionFailed(err) {
+			return nil, err
 		}
 		lease.Failed(took(start, body), err)
 		tried = append(tried, lease.Backend)
@@ -126,6 +129,7 @@ func attempt(req *http.Request, b *balance.Backend, body *clientBody) *http.Requ
 	(&httputil.ProxyRequest{Out: &out}).SetURL(b.URL)
 	out.Host = req.Host
 	if body != nil {
+		body.closed.Store(false)
 		out.Body = body
 	}
 	return &out
@@ -136,22 +140,29 @@ func attempt(req *http.Request, b *balance.Backend, body *clientBody) *http.Requ
 // do the work. A timeout is not repeated: the backend may still be busy with the
 // request, and more work does not help a slow pool.
 func repeatable(req *http.Request, body *clientBody, err error) bool {
-	if dialFailed(err) {
-		return body == nil || !body.read.Load()
-	}
-	if IsTimeout(err) || body != nil || req.Header.Get("Upgrade") != "" {
-		return false
-	}
+	safe := false
 	switch req.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
-		return true
+		safe = true
 	}
-	return false
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		// With one of these headers net/http itself sends a request again on a
+		// new connection. So the failed dial can be its second attempt.
+		h := req.Header
+		sent := !safe && (h["Idempotency-Key"] != nil || h["X-Idempotency-Key"] != nil)
+		return !sent && (body == nil || !body.read.Load())
+	}
+	return safe && body == nil && !IsTimeout(err) && req.Header.Get("Upgrade") == ""
 }
 
-func dialFailed(err error) bool {
+// connectionFailed reports whether err comes from the connection to the
+// backend. Every other error has its reason in the request, for example a
+// header that HTTP does not allow, or a call that an HTTP/2 backend refused. If
+// such errors counted, one client could mark every backend down.
+func connectionFailed(err error) bool {
 	var op *net.OpError
-	return errors.As(err, &op) && op.Op == "dial"
+	return errors.As(err, &op) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || IsTimeout(err)
 }
 
 // IsTimeout reports whether err is a timeout.
@@ -161,12 +172,15 @@ func IsTimeout(err error) bool {
 }
 
 // clientBody is the request body on its way to a backend. http.Transport closes
-// the body when an attempt fails, but the next attempt still needs it. So Close
-// does nothing, and the reverse proxy closes the real body at the end.
+// the body when an attempt fails. The next attempt still needs a body that
+// nobody has read, so Close keeps that one open. After the first Read there is no
+// next attempt, and Close must end a Read that waits for the client: HTTP/2
+// returns no error before the Read ends.
 type clientBody struct {
 	io.ReadCloser
 	read   atomic.Bool // a backend may have got a part of the body
 	broken atomic.Bool // the client sent a bad body or went away
+	closed atomic.Bool // the attempt is over
 	lease  atomic.Pointer[balance.Lease]
 	end    atomic.Pointer[time.Time] // the end of the body, for a timed lease
 }
@@ -184,6 +198,9 @@ func (b *clientBody) watch(l *balance.Lease) (stop func()) {
 
 func (b *clientBody) Read(p []byte) (int, error) {
 	b.read.Store(true)
+	if b.closed.Load() {
+		return 0, http.ErrBodyReadAfterClose
+	}
 	n, err := b.ReadCloser.Read(p)
 	if err == io.EOF {
 		// The transport can read the end more than one time.
@@ -196,10 +213,16 @@ func (b *clientBody) Read(p []byte) (int, error) {
 				l.Uploaded()
 			}
 		}
-	} else if err != nil {
+	} else if err != nil && !b.closed.Load() {
 		b.broken.Store(true)
 	}
 	return n, err
 }
 
-func (b *clientBody) Close() error { return nil }
+func (b *clientBody) Close() error {
+	b.closed.Store(true)
+	if b.read.Load() {
+		return b.ReadCloser.Close()
+	}
+	return nil
+}
