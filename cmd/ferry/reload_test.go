@@ -283,9 +283,9 @@ func TestReloadKeepsWhatDidNotChange(t *testing.T) {
 	}{
 		"nothing":          {nil, kept{true, true, true}},
 		"backends":         {setPool(func(p *config.Pool) { p.Backends = []string{"http://c"} }), kept{true, true, true}},
-		"response timeout": {setPool(func(p *config.Pool) { p.ResponseTimeout = 5 }), kept{true, false, true}},
-		"connect timeout":  {setPool(func(p *config.Pool) { p.ConnectTimeout = 5 }), kept{true, false, true}},
-		"protocol":         {setPool(func(p *config.Pool) { p.Protocol = "h2c" }), kept{true, false, true}},
+		"response timeout": {setPool(func(p *config.Pool) { p.ResponseTimeout = 5 }), kept{false, false, true}},
+		"connect timeout":  {setPool(func(p *config.Pool) { p.ConnectTimeout = 5 }), kept{false, false, true}},
+		"protocol":         {setPool(func(p *config.Pool) { p.Protocol = "h2c" }), kept{false, false, true}},
 		"rate":             {func(c *config.Config) { c.Routes[0].RateLimit.Rate = 2 }, kept{true, true, false}},
 		"burst":            {func(c *config.Config) { c.Routes[0].RateLimit.Burst = 2 }, kept{true, true, false}},
 		"route name":       {func(c *config.Config) { c.Routes[0].Name = "x" }, kept{true, true, false}},

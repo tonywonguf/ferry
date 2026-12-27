@@ -55,8 +55,9 @@ not claimed. Every number in this file comes from a test or from
 - **Bounded clients**: 64 KiB of headers, 100 HTTP/2 streams for each
   connection, and one rate-limit bucket for each IPv4 address or IPv6 /64.
   A limiter keeps at most 200,000 buckets.
-- **Transparent answers**: 1xx answers pass, ferry never adds or removes a
-  compression, and only `Upgrade: websocket` opens a tunnel.
+- **Transparent**: the path and the query pass as the client wrote them, 1xx
+  answers pass, ferry never adds or removes a compression, and only
+  `Upgrade: websocket` opens a tunnel.
 - **Hot reload**: SIGHUP re-reads the file. A valid file swaps the routes
   atomically. Health, connections and rate-limit buckets stay when their
   settings did not change. An invalid file is logged and the old config keeps
@@ -68,7 +69,9 @@ not claimed. Every number in this file comes from a test or from
   path has a dot segment or a control character, or when a backend could read
   it as the path of another route: `//admin`, `/x/..%2fadmin`, `/admin;x`,
   `/ADMIN`. So the JWT and rate limit of a route cover each path that the
-  backend serves for it. `X-Original-URL` and `X-Rewrite-URL` do not pass.
+  backend serves for it. `X-Original-URL` and `X-Rewrite-URL` do not pass,
+  and neither do headers like `X_Forwarded_For`, which some backends read as
+  `X-Forwarded-For`.
 - **Metrics**: `GET /metrics` on `admin_listen` in the Prometheus text format: request counts
   by route and code, a latency histogram per route, backend health.
 

@@ -34,13 +34,30 @@ func rawStatus(t *testing.T, addr, target, host string, hdr ...string) int {
 	return resp.StatusCode
 }
 
+// pathHeaders returns the headers that a backend could take for the path or for
+// the address of the client. A CGI or WSGI backend reads "_" as "-".
+func pathHeaders(h http.Header) string {
+	out := ""
+	for name, v := range h {
+		switch strings.ToUpper(strings.ReplaceAll(name, "-", "_")) {
+		case "X_ORIGINAL_URL", "X_REWRITE_URL":
+			out += name
+		case "X_FORWARDED_FOR":
+			if len(v) != 1 || v[0] != "127.0.0.1" {
+				out += name
+			}
+		}
+	}
+	return out
+}
+
 // TestOnePath makes sure that the router and the backend read the same path. A
 // request must not get around the JWT or the rate limit of a route with a path
 // that the router reads in one way and the backend in another.
 func TestOnePath(t *testing.T) {
 	seen := make(chan string, 1000)
 	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen <- r.Host + " " + r.RequestURI + " " + r.Header.Get("X-Original-Url") + r.Header.Get("X-Rewrite-Url")
+		seen <- r.Host + " " + r.RequestURI + " " + pathHeaders(r.Header)
 	}))
 	defer be.Close()
 	f := startFerry(t, cfgJSON(`"health":{"interval":"1h"},`, []string{strings.TrimPrefix(be.URL, "http://")}, `[
@@ -58,7 +75,7 @@ func TestOnePath(t *testing.T) {
 		"/x/..%2fadmin", "/x/..%2Fadmin", "/.%2fadmin", "/%2fadmin", "/%2Fadmin", "/admin%2fx", "/admin%2F..", // encoded slashes
 		"/%5cadmin", `/\admin`, `/x\..\admin`, "/x%5c..%5cadmin", `/admin\x`, // backslashes
 		"/admin;x", "/admin;x=1/y", "/x/..;/admin", "/;/admin", "/;a=b/admin", "/%3b/admin", "/admin%3bx", // parameters
-		"/ADMIN", "/Admin/x", "/aDmin", // case
+		"/ADMIN", "/Admin/x", "/aDmin", "/%C5%BFtaff", "/adm%C4%B1n", // case, with the long s and the i without a dot
 		"/staff", "/staff/", "/staff/x", "/Staff", "//staff", "/x/../staff", // trailing slash
 		"/%252e%252e/admin", "/x/%252e%252e/admin", "/%2561dmin", "/%252fadmin", "/x/%25252e%25252e/admin", // decoded two times
 		"/admin%00", "/admin%00.css", "/admin%0a", "/admin%09", // control characters
@@ -103,7 +120,8 @@ func TestOnePath(t *testing.T) {
 	}
 
 	// Some frameworks take the path from these headers.
-	if code := rawStatus(t, f.addr, "/", "a", "X-Original-URL: /admin", "X-Rewrite-URL: /admin"); code != 200 {
+	if code := rawStatus(t, f.addr, "/", "a", "X-Original-URL: /admin", "X-Rewrite-URL: /admin",
+		"X_Original_URL: /admin", "x_rewrite-url: /admin", "X_Forwarded_For: 10.0.0.1"); code != 200 {
 		t.Errorf("status %d, want 200", code)
 	} else if got := <-seen; got != "a / " {
 		t.Errorf("the backend got %q, want no path in a header", got)
