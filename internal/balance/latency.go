@@ -12,6 +12,7 @@ const (
 	// 37 percent of what it was. Finagle and Linkerd use the same number.
 	latencyTau = 10 * time.Second
 	latencyMax = 10 * time.Second
+	errorMin   = time.Millisecond // the cost of an error when nothing is known
 )
 
 // latency is the "peak EWMA" of one backend. It jumps to a higher sample at once
@@ -37,7 +38,8 @@ func keep(age time.Duration) float64 {
 }
 
 // meanLatency is the value for a backend that nobody has measured: the mean of
-// the others, or 0 if there are none. So a new backend gets a fair share.
+// the others, or 0 if there are none. It counts while the first request to the
+// backend is open.
 func (p *Pool) meanLatency(now time.Time) float64 {
 	sum, n := 0.0, 0.0
 	for _, b := range p.backends {
@@ -49,18 +51,20 @@ func (p *Pool) meanLatency(now time.Time) float64 {
 	return sum / max(n, 1)
 }
 
-// learn adds a sample. An error counts as two times the present average or
-// more. Otherwise the backend that fails the fastest would look like the best
-// one and get all requests.
+// learn adds a sample. took is negative when the time is not known. An error
+// counts as two times the average of the backend and of the pool, or more.
+// Otherwise the backend that fails the fastest would look like the best one and
+// get all requests.
 func (p *Pool) learn(b *Backend, took time.Duration, bad bool) {
-	if p.strategy != config.PeakEWMA || took < 0 {
+	if p.strategy != config.PeakEWMA || (took < 0 && !bad) {
 		return
 	}
 	now := time.Now()
-	old := b.latency.at(now, p.meanLatency(now))
+	mean := p.meanLatency(now)
+	old := b.latency.at(now, mean)
 	sample := took.Seconds()
 	if bad {
-		sample = max(sample, 2*old)
+		sample = max(sample, 2*old, 2*mean, errorMin.Seconds())
 	}
 	if sample < old && !b.latency.since.IsZero() {
 		sample = old + sample*(1-keep(now.Sub(b.latency.since)))

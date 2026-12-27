@@ -116,8 +116,7 @@ func newHTTPServer(rel *Reloader) *http.Server {
 		MaxHeaderBytes:    64 << 10,
 		HTTP2: &http.HTTP2Config{
 			MaxConcurrentStreams: 100,
-			SendPingTimeout:      30 * time.Second, // finds clients that are gone
-			WriteByteTimeout:     30 * time.Second, // and clients that do not read
+			SendPingTimeout:      30 * time.Second, // ends clients that are gone or do not read
 		},
 		TLSConfig: rel.TLSConfig(),
 	}

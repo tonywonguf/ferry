@@ -31,36 +31,56 @@ func FuzzClientCannotFailBackend(f *testing.F) {
 		"OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n",
 		"GET /\x7f?\xff HTTP/1.1\r\nHost: a\r\nX: \xff\r\nTE: trailers\r\nConnection: X, Host\r\n\r\n",
 		"M-SEARCH / HTTP/1.0\r\n\r\n",
+		"GET http://a%FF/ HTTP/1.1\r\nHost: a\r\n\r\n",
+		"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTrailer: X Y\r\n\r\n0\r\n\r\n",
+		"GET /reset HTTP/1.1\r\nHost: a\r\n\r\n",
 	} {
 		f.Add([]byte(s))
 	}
 	log.SetOutput(io.Discard)
-	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(w, r.Body) }))
-	f.Cleanup(be.Close)
-	cfg := &config.Config{
-		Pools:  map[string]config.Pool{"p": {Backends: []string{be.URL}}},
-		Routes: []config.Route{{Name: "r", PathPrefix: "/", Pool: "p"}},
-	}
-	srv, err := NewServer(cfg, nil, nil)
-	if err != nil {
-		f.Fatal(err)
-	}
-	front := httptest.NewServer(srv)
-	f.Cleanup(front.Close)
-	f.Fuzz(func(t *testing.T, raw []byte) {
-		for range 5 {
-			c, err := net.Dial("tcp", front.Listener.Addr().String())
-			if err != nil {
-				t.Skip(err)
-			}
-			c.SetDeadline(time.Now().Add(2 * time.Second))
-			c.Write(raw)
-			c.(*net.TCPConn).CloseWrite()
-			io.Copy(io.Discard, c)
-			c.Close()
+	be := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/reset" && r.ProtoMajor == 2 {
+			panic(http.ErrAbortHandler) // ends one call, and not the connection
 		}
-		if backends, _ := srv.pools["p"].pool.Status(); !backends[0].Up {
-			t.Fatalf("%q took the backend down", raw)
+		io.Copy(w, r.Body)
+	}))
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	be.Config.Protocols = &protocols
+	be.Start()
+	f.Cleanup(be.Close)
+	var servers []*Server
+	var fronts []*httptest.Server
+	for _, protocol := range []string{"http1", "h2c"} {
+		srv, err := NewServer(&config.Config{
+			Pools:  map[string]config.Pool{"p": {Backends: []string{be.URL}, Protocol: protocol}},
+			Routes: []config.Route{{Name: "r", PathPrefix: "/", Pool: "p"}},
+		}, nil, nil)
+		if err != nil {
+			f.Fatal(err)
+		}
+		front := httptest.NewServer(srv)
+		f.Cleanup(front.Close)
+		servers, fronts = append(servers, srv), append(fronts, front)
+	}
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		for i, srv := range servers {
+			for range 5 {
+				c, err := net.Dial("tcp", fronts[i].Listener.Addr().String())
+				if err != nil {
+					t.Skip(err)
+				}
+				// The client stays until the answer begins, or ferry would blame
+				// the client that left. Half a request gets no answer.
+				c.Write(raw)
+				c.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+				c.Read(make([]byte, 1))
+				c.Close()
+			}
+			if backends, _ := srv.pools["p"].pool.Status(); !backends[0].Up {
+				t.Fatalf("%q took the backend down", raw)
+			}
 		}
 	})
 }

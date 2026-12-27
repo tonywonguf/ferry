@@ -283,9 +283,9 @@ func TestReloadKeepsWhatDidNotChange(t *testing.T) {
 	}{
 		"nothing":          {nil, kept{true, true, true}},
 		"backends":         {setPool(func(p *config.Pool) { p.Backends = []string{"http://c"} }), kept{true, true, true}},
-		"response timeout": {setPool(func(p *config.Pool) { p.ResponseTimeout = 5 }), kept{true, false, true}},
-		"connect timeout":  {setPool(func(p *config.Pool) { p.ConnectTimeout = 5 }), kept{true, false, true}},
-		"protocol":         {setPool(func(p *config.Pool) { p.Protocol = "h2c" }), kept{true, false, true}},
+		"response timeout": {setPool(func(p *config.Pool) { p.ResponseTimeout = 5 }), kept{false, false, true}},
+		"connect timeout":  {setPool(func(p *config.Pool) { p.ConnectTimeout = 5 }), kept{false, false, true}},
+		"protocol":         {setPool(func(p *config.Pool) { p.Protocol = "h2c" }), kept{false, false, true}},
 		"rate":             {func(c *config.Config) { c.Routes[0].RateLimit.Rate = 2 }, kept{true, true, false}},
 		"burst":            {func(c *config.Config) { c.Routes[0].RateLimit.Burst = 2 }, kept{true, true, false}},
 		"route name":       {func(c *config.Config) { c.Routes[0].Name = "x" }, kept{true, true, false}},
@@ -325,6 +325,14 @@ func TestReloadKeepsWhatDidNotChange(t *testing.T) {
 // When a pool leaves the configuration, its health checks and its idle
 // connections end.
 func TestReloadStopsOldPools(t *testing.T) {
+	gone := config.Pool{Backends: []string{"http://127.0.0.1:1"}}
+	t.Run("other name", func(t *testing.T) { testStopsOldPool(t, "q", gone) })
+	gone.ConnectTimeout = config.Duration(time.Second)
+	t.Run("other connections", func(t *testing.T) { testStopsOldPool(t, "p", gone) })
+}
+
+// testStopsOldPool replaces the pool p by next with a reload.
+func testStopsOldPool(t *testing.T, name string, next config.Pool) {
 	var checks atomic.Int64
 	open := map[net.Conn]bool{}
 	var mu sync.Mutex
@@ -358,7 +366,7 @@ func TestReloadStopsOldPools(t *testing.T) {
 		}
 	}
 	wait("health check", func() bool { return checks.Load() > 2 })
-	cur = &config.Config{Health: health, Pools: map[string]config.Pool{"q": {Backends: []string{"http://127.0.0.1:1"}}}, Routes: []config.Route{{Name: "r", PathPrefix: "/", Pool: "q"}}}
+	cur = &config.Config{Health: health, Pools: map[string]config.Pool{name: next}, Routes: []config.Route{{Name: "r", PathPrefix: "/", Pool: name}}}
 	if err := rel.Reload(); err != nil {
 		t.Fatal(err)
 	}

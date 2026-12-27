@@ -206,7 +206,8 @@ func TestLoose(t *testing.T) {
 		"/100%":            "/100%",
 		"/%zz/%2":          "/%zz/%2",
 		"/a%3Bb/c%2Fd%5Ce": "/a/c/d/e",
-		"/\u212a":          "/k", // the Kelvin sign
+		"/\u212a":          "/k",      // the Kelvin sign
+		"/\u017fecret":     "/secret", // the long s
 	} {
 		if got := Loose(in); got != want {
 			t.Errorf("Loose(%q) = %q, want %q", in, got, want)
