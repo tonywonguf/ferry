@@ -74,6 +74,13 @@ const (
 	ProtoH2    = "h2"    // HTTP/2 over TLS (https)
 )
 
+// Kinds of health checks for a pool.
+const (
+	CheckHTTP = "http" // GET health.path, 2xx is healthy (default)
+	CheckGRPC = "grpc" // the standard grpc.health.v1.Health/Check call
+	CheckTCP  = "tcp"  // only open a connection
+)
+
 // Health configures active health checks.
 type Health struct {
 	Interval  Duration `json:"interval"`
@@ -89,6 +96,8 @@ type Pool struct {
 	Backends []string `json:"backends"`
 	// Protocol is "http1" (default), "h2c" (http backends) or "h2" (https backends).
 	Protocol string `json:"protocol"`
+	// HealthCheck is "http" (default), "grpc" (needs protocol h2c or h2) or "tcp".
+	HealthCheck string `json:"health_check"`
 	// TLSCAFile verifies https backends; empty means the system roots.
 	TLSCAFile string `json:"tls_ca_file"`
 	// TLSServerName overrides the name used to verify https backends.
@@ -234,6 +243,18 @@ func (c *Config) validate(getenv func(string) string) error {
 		case ProtoHTTP1, ProtoH2C, ProtoH2:
 		default:
 			return fmt.Errorf("pool %q: unknown protocol %q", name, p.Protocol)
+		}
+		switch p.HealthCheck {
+		case "":
+			p.HealthCheck = CheckHTTP
+			c.Pools[name] = p
+		case CheckHTTP, CheckTCP:
+		case CheckGRPC:
+			if p.Protocol == ProtoHTTP1 {
+				return fmt.Errorf("pool %q: health_check grpc needs protocol h2c or h2", name)
+			}
+		default:
+			return fmt.Errorf("pool %q: unknown health_check %q", name, p.HealthCheck)
 		}
 		if len(p.Backends) == 0 {
 			return fmt.Errorf("pool %q: no backends", name)

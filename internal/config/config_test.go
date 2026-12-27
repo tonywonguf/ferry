@@ -25,7 +25,7 @@ func TestParseGood(t *testing.T) {
 	if c.Routes[0].Host != "example.com" || string(c.Routes[0].Auth.Secret) != "shh" {
 		t.Errorf("route 0 = %+v", c.Routes[0])
 	}
-	if c.Routes[1].Auth.Type != "none" || c.Pools["web"].Strategy != RoundRobin {
+	if c.Routes[1].Auth.Type != "none" || c.Pools["web"].Strategy != RoundRobin || c.Pools["web"].HealthCheck != CheckHTTP {
 		t.Errorf("defaults not applied: %+v %+v", c.Routes[1], c.Pools["web"])
 	}
 	if time.Duration(c.Health.Interval) != 2*time.Second || c.Health.DownAfter != 3 || c.Health.UpAfter != 2 {
@@ -47,6 +47,12 @@ func TestParseErrors(t *testing.T) {
 		{"no listen", base(func(s string) string { return strings.Replace(s, `":8080"`, `""`, 1) }), map[string]string{"S": "x"}, "listen is required"},
 		{"missing env", good, nil, "environment variable S"},
 		{"bad strategy", base(func(s string) string { return strings.Replace(s, "least_requests", "random", 1) }), map[string]string{"S": "x"}, "unknown strategy"},
+		{"bad health check", base(func(s string) string {
+			return strings.Replace(s, `"strategy"`, `"health_check": "icmp", "strategy"`, 1)
+		}), map[string]string{"S": "x"}, "unknown health_check"},
+		{"grpc check over http1", base(func(s string) string {
+			return strings.Replace(s, `"strategy"`, `"health_check": "grpc", "strategy"`, 1)
+		}), map[string]string{"S": "x"}, "needs protocol h2c or h2"},
 		{"bad backend", base(func(s string) string { return strings.Replace(s, "http://127.0.0.1:9001", "127.0.0.1:9001", 1) }), map[string]string{"S": "x"}, "must be an http"},
 		{"unknown pool", base(func(s string) string { return strings.Replace(s, `"pool": "web"`, `"pool": "nope"`, 1) }), map[string]string{"S": "x"}, "unknown pool"},
 		{"bad prefix", base(func(s string) string { return strings.Replace(s, `"/api/"`, `"api"`, 1) }), map[string]string{"S": "x"}, "must start with /"},

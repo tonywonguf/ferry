@@ -17,7 +17,8 @@ not claimed. Every number in this file comes from a test or from
   not `/apix`. The longest prefix wins. On a tie an exact host beats a
   wildcard route, then the first declared route wins.
 - **Load balancing**: round robin or least requests per pool.
-- **Active health checks**: `GET <path>` per backend at an interval. A backend
+- **Active health checks**: `GET <path>`, the standard gRPC health call or a
+  TCP connection (`health_check`), per backend at an interval. A backend
   is marked down after `down_after` failures and up after `up_after`
   successes. State changes are logged and exported as `ferry_backend_up`.
 - **JWT auth (HS256)**: `Authorization: Bearer <token>`. The alg must be
@@ -69,7 +70,7 @@ not claimed. Every number in this file comes from a test or from
   "health": {"interval": "2s", "timeout": "1s", "path": "/healthz", "down_after": 3, "up_after": 2},
   "pools": {
     "api":  {"strategy": "least_requests", "backends": ["http://10.1.0.1:9000", "http://10.1.0.2:9000"]},
-    "grpc": {"protocol": "h2c", "backends": ["http://10.1.0.3:9090"]}
+    "grpc": {"protocol": "h2c", "health_check": "grpc", "backends": ["http://10.1.0.3:9090"]}
   },
   "routes": [
     {"name": "api", "host": "api.example.com", "path_prefix": "/v1", "pool": "api",
@@ -88,7 +89,7 @@ not claimed. Every number in this file comes from a test or from
 | `h2c` | serve HTTP/2 without TLS next to HTTP/1.1 (not with `tls`) |
 | `trusted_proxies` | IPs or CIDR ranges whose `X-Forwarded-For` is believed (default none) |
 | `health` | `interval` (2s), `timeout` (1s), `path` (`/`), `down_after` (3), `up_after` (2) |
-| `pools.<name>` | `backends` (http or https URLs), `strategy` (`round_robin`, `least_requests`), `protocol` (`http1`, `h2c`, `h2`), `tls_ca_file`, `tls_server_name` |
+| `pools.<name>` | `backends` (http or https URLs), `strategy` (`round_robin`, `least_requests`), `protocol` (`http1`, `h2c`, `h2`), `health_check` (`http`, `grpc` for `grpc.health.v1`, `tcp`), `tls_ca_file`, `tls_server_name` |
 | `routes[]` | `name`, `host` (empty = any), `path_prefix` (`/v1` and `/v1/` are the same), `pool`, `rate_limit` (`rate` per second, `burst`), `auth` (`type` `none` or `jwt`, `secret_env`, `require_exp`) |
 
 The JWT secret is read from the environment variable named in `secret_env`,
