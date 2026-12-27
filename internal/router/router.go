@@ -93,7 +93,8 @@ func Loose(path string) string {
 	for seg := range strings.SplitSeq(strings.ReplaceAll(decodeAll(path), `\`, "/"), "/") {
 		seg, _, _ = strings.Cut(seg, ";")
 		if seg != "" {
-			b.WriteString("/" + strings.ToLower(seg))
+			// Upper case first: only so the long s becomes an s.
+			b.WriteString("/" + strings.ToLower(strings.ToUpper(seg)))
 		}
 	}
 	if b.Len() == 0 {
