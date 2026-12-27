@@ -188,13 +188,14 @@ func newProxy(tr http.RoundTripper, flush time.Duration, trusted []netip.Prefix)
 		Transport:     tr,
 		FlushInterval: flush,
 		Rewrite: func(pr *httputil.ProxyRequest) {
+			// The library cuts the parts of a query that it cannot parse. ferry
+			// does not use the query, so the backend gets what the client wrote.
+			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			if up := pr.Out.Header.Get("Upgrade"); up != "" && !strings.EqualFold(up, "websocket") {
 				pr.Out.Header.Del("Upgrade")
 				pr.Out.Header.Del("Connection")
 			}
-			// Some frameworks take the path from these headers instead.
-			pr.Out.Header.Del("X-Original-URL")
-			pr.Out.Header.Del("X-Rewrite-URL")
+			dropAliases(pr.Out.Header)
 			if prior := pr.In.Header["X-Forwarded-For"]; len(prior) > 0 && xff.PeerTrusted(pr.In.RemoteAddr, trusted) {
 				pr.Out.Header["X-Forwarded-For"] = append([]string(nil), prior...)
 			}
@@ -220,6 +221,22 @@ func proxyError(w http.ResponseWriter, r *http.Request, err error) {
 		http.Error(w, "the backend did not answer in time", http.StatusGatewayTimeout)
 	default:
 		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}
+}
+
+// dropAliases removes the headers that tell a backend another path or another
+// client than ferry has seen. Some frameworks take the path from X-Original-URL
+// or X-Rewrite-URL. A CGI or WSGI backend reads X_Forwarded_For as
+// X-Forwarded-For. ferry sets the real X-Forwarded headers after this.
+func dropAliases(h http.Header) {
+	for name := range h {
+		if name[0] != 'X' {
+			continue
+		}
+		switch strings.ToLower(strings.ReplaceAll(name, "_", "-")) {
+		case "x-original-url", "x-rewrite-url", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto":
+			delete(h, name)
+		}
 	}
 }
 
@@ -276,8 +293,9 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w := &statusWriter{ResponseWriter: rw, status: http.StatusOK}
+	// Deferred, because the reverse proxy panics when an answer breaks midway.
+	defer func() { s.Metrics.Observe(route.Name, w.status, s.now().Sub(start)) }()
 	s.serve(w, r, s.routes[route.Name])
-	s.Metrics.Observe(route.Name, w.status, s.now().Sub(start))
 }
 
 func (s *Server) serve(w *statusWriter, r *http.Request, rs *routeState) {
