@@ -15,13 +15,16 @@ import (
 	"github.com/tonywonguf/ferry/internal/config"
 )
 
+// drainTimeout is the time that open requests get after SIGTERM.
+const drainTimeout = 10 * time.Second
+
 func main() {
 	path := flag.String("config", "ferry.json", "path to the JSON config file")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	rel, err := NewReloader(ctx, func() (*config.Config, error) { return config.Load(*path) })
+	rel, err := NewReloader(context.Background(), func() (*config.Config, error) { return config.Load(*path) })
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -45,11 +48,14 @@ func main() {
 			}
 		}
 	}()
+	drained := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		stop() // a second signal ends the process at once
+		log.Printf("stopping: waiting up to %v for open requests", drainTimeout)
+		sctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
 		defer cancel()
-		hs.Shutdown(sctx)
+		drained <- drain(sctx, hs, rel)
 	}()
 
 	ln, err := net.Listen("tcp", cfg.Listen)
@@ -65,6 +71,27 @@ func main() {
 	}
 	if err != http.ErrServerClosed {
 		log.Fatal(err)
+	}
+	// Serve returns as soon as the shutdown starts, so main must wait.
+	if err := <-drained; err != nil {
+		log.Fatalf("stopped with open requests: %v", err)
+	}
+}
+
+// drain closes the listener and waits until the open requests are finished.
+// Shutdown does not wait for WebSockets, but their handlers run until the end
+// of the tunnel, so drain also waits for all handlers.
+func drain(ctx context.Context, hs *http.Server, rel *Reloader) error {
+	if err := hs.Shutdown(ctx); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	go func() { rel.active.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

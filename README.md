@@ -39,6 +39,9 @@ not claimed. Every number in this file comes from a test or from
 - **Hot reload**: SIGHUP re-reads the file. A valid file swaps the routing
   state atomically. Requests in flight finish on the old state. An invalid
   file is logged and the old config keeps serving.
+- **Clean stop**: after SIGTERM or SIGINT ferry takes no new connection and
+  waits up to 10 seconds for the open requests and WebSockets. The exit code
+  is 0 when all of them finished.
 - **One reading of a path**: ferry never changes a path. It answers 400 when a
   path has a dot segment or a control character, or when a backend could read
   it as the path of another route: `//admin`, `/x/..%2fadmin`, `/admin;x`,
