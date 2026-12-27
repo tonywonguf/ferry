@@ -264,7 +264,7 @@ func (c *Config) validate(getenv func(string) string) error {
 		if !strings.HasPrefix(r.PathPrefix, "/") {
 			return fmt.Errorf("route %q: path_prefix must start with /", r.Name)
 		}
-		r.Host = strings.ToLower(r.Host)
+		r.Host = strings.ToLower(strings.TrimSuffix(r.Host, "."))
 		if _, ok := c.Pools[r.Pool]; !ok {
 			return fmt.Errorf("route %q: unknown pool %q", r.Name, r.Pool)
 		}

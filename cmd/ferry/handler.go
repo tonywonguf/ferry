@@ -92,12 +92,16 @@ func NewServer(cfg *config.Config, now func() time.Time) (*Server, error) {
 	if now == nil {
 		now = time.Now
 	}
+	rt, err := router.New(cfg.Routes)
+	if err != nil {
+		return nil, err
+	}
 	s := &Server{
 		Pools:   map[string]*balance.Pool{},
 		Metrics: metrics.New(),
 		health:  cfg.Health,
 		trusted: cfg.Trusted,
-		router:  router.New(cfg.Routes),
+		router:  rt,
 		routes:  map[string]*routeState{},
 		now:     now,
 	}
@@ -149,6 +153,9 @@ func newProxy(target *url.URL, tr http.RoundTripper, flush time.Duration, truste
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.Host = pr.In.Host
+			// Some frameworks take the path from these headers instead.
+			pr.Out.Header.Del("X-Original-URL")
+			pr.Out.Header.Del("X-Rewrite-URL")
 			if prior := pr.In.Header["X-Forwarded-For"]; len(prior) > 0 && xff.PeerTrusted(pr.In.RemoteAddr, trusted) {
 				pr.Out.Header["X-Forwarded-For"] = append([]string(nil), prior...)
 			}
@@ -194,7 +201,12 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := s.now()
-	route := s.router.Match(r.Host, r.URL.Path)
+	route, err := s.router.Match(r.Host, r.URL)
+	if err != nil {
+		http.Error(rw, err.Error(), http.StatusBadRequest)
+		s.Metrics.Observe("unmatched", http.StatusBadRequest, s.now().Sub(start))
+		return
+	}
 	if route == nil {
 		http.NotFound(rw, r)
 		s.Metrics.Observe("unmatched", http.StatusNotFound, s.now().Sub(start))

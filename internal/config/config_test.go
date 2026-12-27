@@ -10,7 +10,7 @@ const good = `{
  "listen": ":8080",
  "pools": {"api": {"strategy": "least_requests", "backends": ["http://127.0.0.1:9001"]}, "web": {"backends": ["https://example.com"]}},
  "routes": [
-  {"name": "api", "host": "Example.COM", "path_prefix": "/api/", "pool": "api",
+  {"name": "api", "host": "Example.COM.", "path_prefix": "/api/", "pool": "api",
    "rate_limit": {"rate": 5, "burst": 10}, "auth": {"type": "jwt", "secret_env": "S"}},
   {"name": "web", "path_prefix": "/", "pool": "web"}
  ]}`
