@@ -16,7 +16,10 @@ not claimed. Every number in this file comes from a test or from
   Prefixes match on segment boundaries: `/api` matches `/api` and `/api/x`,
   not `/apix`. The longest prefix wins. On a tie an exact host beats a
   wildcard route, then the first declared route wins.
-- **Load balancing**: round robin or least requests per pool.
+- **Load balancing** per pool: `round_robin`, `least_requests` or `peak_ewma`.
+  The last one multiplies the open requests with an average of the latency that
+  rises at once and falls slowly. An error counts as a slow answer. Use it when
+  the requests of a pool cost about the same.
 - **Active health checks**: `GET <path>`, the standard gRPC health call or a
   TCP connection (`health_check`), per backend at an interval. A backend
   is marked down after `down_after` failures and up after `up_after`
@@ -99,7 +102,7 @@ not claimed. Every number in this file comes from a test or from
 | `h2c` | serve HTTP/2 without TLS next to HTTP/1.1 (not with `tls`) |
 | `trusted_proxies` | IPs or CIDR ranges whose `X-Forwarded-For` is believed (default none) |
 | `health` | `interval` (2s), `timeout` (1s), `path` (`/`), `down_after` (3), `up_after` (2) |
-| `pools.<name>` | `backends` (http or https URLs), `strategy` (`round_robin`, `least_requests`), `protocol` (`http1`, `h2c`, `h2`), `health_check` (`http`, `grpc` for `grpc.health.v1`, `tcp`), `connect_timeout` (1s), `response_timeout` (30s for `http1`, none for `h2c` and `h2`), `tls_ca_file`, `tls_server_name` |
+| `pools.<name>` | `backends` (http or https URLs), `strategy` (`round_robin`, `least_requests`, `peak_ewma`), `protocol` (`http1`, `h2c`, `h2`), `health_check` (`http`, `grpc` for `grpc.health.v1`, `tcp`), `connect_timeout` (1s), `response_timeout` (30s for `http1`, none for `h2c` and `h2`), `tls_ca_file`, `tls_server_name` |
 | `routes[]` | `name`, `host` (empty = any), `path_prefix` (`/v1` and `/v1/` are the same), `pool`, `rate_limit` (`rate` per second, `burst`), `auth` (`type` `none` or `jwt`, `secret_env`, `require_exp`) |
 
 The JWT secret is read from the environment variable named in `secret_env`,

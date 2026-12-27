@@ -328,7 +328,7 @@ func (s *Server) serve(w *statusWriter, r *http.Request, rs *routeState) {
 
 // writePools writes the state of the pools for the metrics page.
 func (s *Server) writePools(w io.Writer) {
-	var up, open, repeated, denied strings.Builder
+	var up, open, latency, repeated, denied strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(s.pools)) {
 		backends, stats := s.pools[name].pool.Status()
 		for _, b := range backends {
@@ -337,6 +337,9 @@ func (s *Server) writePools(w io.Writer) {
 				n = 1
 			}
 			fmt.Fprintf(&up, "ferry_backend_up{pool=%q,backend=%q} %d\n", name, b.URL, n)
+			if b.Latency > 0 {
+				fmt.Fprintf(&latency, "ferry_backend_latency_seconds{pool=%q,backend=%q} %g\n", name, b.URL, b.Latency.Seconds())
+			}
 			fmt.Fprintf(&open, "ferry_backend_open_requests{pool=%q,backend=%q} %d\n", name, b.URL, b.Open)
 		}
 		fmt.Fprintf(&repeated, "ferry_retries_total{pool=%q} %d\n", name, stats.Repeated)
@@ -347,6 +350,7 @@ func (s *Server) writePools(w io.Writer) {
 	}
 	page("ferry_backend_up", "gauge", "Backend health: 1 up, 0 marked down.", &up)
 	page("ferry_backend_open_requests", "gauge", "Requests that use the backend.", &open)
+	page("ferry_backend_latency_seconds", "gauge", "Average latency that peak_ewma uses.", &latency)
 	page("ferry_retries_total", "counter", "Failed attempts that ferry repeated on another backend.", &repeated)
 	page("ferry_retries_denied_total", "counter", "Failed attempts that ferry did not repeat, because the budget was empty.", &denied)
 }

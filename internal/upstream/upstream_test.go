@@ -12,8 +12,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tonywonguf/ferry/internal/balance"
+	"github.com/tonywonguf/ferry/internal/config"
 )
 
 func pool(names ...string) *balance.Pool {
@@ -211,5 +213,69 @@ func TestNoBudget(t *testing.T) {
 	}
 	if attempts > 1000+200+100 || attempts < 1290 {
 		t.Errorf("%d attempts for 1000 requests, want 1300 at most", attempts)
+	}
+}
+
+// The latency of a backend starts at the end of the request body. The time that
+// a client needs for its upload is not the fault of the backend.
+func TestLatencyStartsAfterTheBody(t *testing.T) {
+	const think, upload = 50 * time.Millisecond, 300 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/early" {
+			http.NewResponseController(w).EnableFullDuplex()
+			w.WriteHeader(http.StatusForbidden)
+			http.NewResponseController(w).Flush()
+		}
+		io.Copy(io.Discard, r.Body)
+		time.Sleep(think)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	latency := func(strategy, path string, slowBody bool) time.Duration {
+		p := balance.NewPool(balance.Settings{Strategy: strategy, Backends: []*url.URL{u}})
+		req := httptest.NewRequest("GET", "http://edge"+path, nil)
+		if slowBody {
+			r, w := io.Pipe()
+			go func() {
+				io.WriteString(w, "first")
+				time.Sleep(upload)
+				io.WriteString(w, "last")
+				w.Close()
+			}()
+			req = httptest.NewRequest("POST", "http://edge"+path, r)
+		}
+		resp, err := send(t, p, http.DefaultTransport.RoundTrip, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backends, _ := p.Status()
+		resp.Body.Close()
+		return backends[0].Latency
+	}
+	for _, slowBody := range []bool{false, true} {
+		if d := latency(config.PeakEWMA, "/", slowBody); d < think*9/10 || d > upload {
+			t.Errorf("slow body %v: latency %v, want about %v", slowBody, d, think)
+		}
+	}
+	if d := latency(config.PeakEWMA, "/early", true); d != 0 {
+		t.Errorf("an answer before the end of the body: latency %v, want no sample", d)
+	}
+	if d := latency(config.RoundRobin, "/", true); d != 0 {
+		t.Errorf("round_robin: latency %v, want no sample", d)
+	}
+}
+
+// A 5xx makes a backend less attractive, a 4xx does not.
+func TestErrorsCountAsSlow(t *testing.T) {
+	for code, want := range map[int]bool{200: false, 404: false, 499: false, 500: true, 503: true} {
+		p := balance.NewPool(balance.Settings{Strategy: config.PeakEWMA, Backends: []*url.URL{{Scheme: "http", Host: "a"}}})
+		p.Answered(p.Pick(), time.Second, false)
+		for range 5 { // each error doubles the average, up to 10 s
+			send(t, p, func(*http.Request) (*http.Response, error) { return &http.Response{StatusCode: code}, nil }, httptest.NewRequest("GET", "http://edge/", nil))
+		}
+		backends, _ := p.Status()
+		if got := backends[0].Latency > 5*time.Second; got != want {
+			t.Errorf("status %d: latency %v", code, backends[0].Latency)
+		}
 	}
 }

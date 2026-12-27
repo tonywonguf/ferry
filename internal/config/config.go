@@ -34,6 +34,7 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 const (
 	RoundRobin    = "round_robin"
 	LeastRequests = "least_requests"
+	PeakEWMA      = "peak_ewma"
 )
 
 // Config is the top-level configuration.
@@ -238,7 +239,7 @@ func (c *Config) validate(getenv func(string) string) error {
 		case "":
 			p.Strategy = RoundRobin
 			c.Pools[name] = p
-		case RoundRobin, LeastRequests:
+		case RoundRobin, LeastRequests, PeakEWMA:
 		default:
 			return fmt.Errorf("pool %q: unknown strategy %q", name, p.Strategy)
 		}
