@@ -140,6 +140,9 @@ func (p *Pool) pick(tried []*Backend) *Backend {
 		case config.LeastRequests:
 			return float64(b.open)
 		case config.PeakEWMA:
+			if b.latency.since.IsZero() && b.open == 0 {
+				return 0 // one request finds out how fast it is
+			}
 			return b.latency.at(now, unknown) * float64(b.open+1)
 		}
 		return 0 // round robin: only the turn decides
