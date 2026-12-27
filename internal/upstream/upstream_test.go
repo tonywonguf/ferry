@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tonywonguf/ferry/internal/balance"
@@ -199,7 +200,7 @@ func TestWhoIsToBlame(t *testing.T) {
 }
 
 func TestEmptyPool(t *testing.T) {
-	if _, err := send(t, pool(), nil, httptest.NewRequest("GET", "http://edge/", nil)); err != ErrNoBackend {
+	if _, err := send(t, pool(), nil, httptest.NewRequest("GET", "http://edge/", nil)); err != balance.ErrNoBackend {
 		t.Errorf("error %v", err)
 	}
 }
@@ -269,7 +270,9 @@ func TestLatencyStartsAfterTheBody(t *testing.T) {
 func TestErrorsCountAsSlow(t *testing.T) {
 	for code, want := range map[int]bool{200: false, 404: false, 499: false, 500: true, 503: true} {
 		p := balance.NewPool(balance.Settings{Strategy: config.PeakEWMA, Backends: []*url.URL{{Scheme: "http", Host: "a"}}})
-		p.Answered(p.Pick(), time.Second, false)
+		first, _ := p.Pick(context.Background())
+		first.Answered(time.Second, false)
+		first.Release()
 		for range 5 { // each error doubles the average, up to 10 s
 			send(t, p, func(*http.Request) (*http.Response, error) { return &http.Response{StatusCode: code}, nil }, httptest.NewRequest("GET", "http://edge/", nil))
 		}
@@ -277,5 +280,76 @@ func TestErrorsCountAsSlow(t *testing.T) {
 		if got := backends[0].Latency > 5*time.Second; got != want {
 			t.Errorf("status %d: latency %v", code, backends[0].Latency)
 		}
+	}
+}
+
+// A client that sends its body slowly gives the slot back after 100 ms, and
+// takes one again when the backend has the whole body.
+func TestSlowUploadGivesTheSlotBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := balance.NewPool(balance.Settings{
+			Backends:    []*url.URL{{Scheme: "http", Host: "a"}},
+			MaxInflight: 1,
+		})
+		busy := func() int {
+			synctest.Wait()
+			b, _ := p.Status()
+			return b[0].Busy
+		}
+		answer := make(chan bool)
+		base := func(r *http.Request) (*http.Response, error) {
+			io.Copy(io.Discard, r.Body)
+			<-answer
+			return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+		}
+		client, upload := io.Pipe()
+		done := make(chan error)
+		go func() {
+			_, err := send(t, p, base, httptest.NewRequest("POST", "/", client))
+			done <- err
+		}()
+		if n := busy(); n != 1 {
+			t.Errorf("%d slots in use at the start, want 1", n)
+		}
+		time.Sleep(slowUpload - time.Millisecond)
+		if n := busy(); n != 1 {
+			t.Errorf("%d slots in use before the time, want 1", n)
+		}
+		time.Sleep(2 * time.Millisecond)
+		if n := busy(); n != 0 {
+			t.Errorf("%d slots in use by a slow upload, want 0", n)
+		}
+		upload.Close()
+		if n := busy(); n != 1 {
+			t.Errorf("%d slots in use when the backend works, want 1", n)
+		}
+		// Now the backend is full, and the next request waits and gets no place.
+		start := time.Now()
+		_, err := send(t, p, base, httptest.NewRequest("GET", "/", nil))
+		if !errors.Is(err, balance.ErrOverloaded) || time.Since(start) != 100*time.Millisecond {
+			t.Errorf("error %v after %v, want ErrOverloaded after 100ms", err, time.Since(start))
+		}
+		answer <- true
+		if err := <-done; err != nil || busy() != 0 {
+			t.Errorf("error %v, %d slots in use at the end", err, busy())
+		}
+	})
+}
+
+// Without a sample there is no latency, also when the answer came before the
+// end of the body.
+func TestNoSampleForAnEarlyAnswer(t *testing.T) {
+	p := balance.NewPool(balance.Settings{
+		Backends: []*url.URL{{Scheme: "http", Host: "a"}},
+		Strategy: "peak_ewma",
+	})
+	early := func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	}
+	if _, err := send(t, p, early, httptest.NewRequest("POST", "/", strings.NewReader("body"))); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := p.Status(); b[0].Latency != 0 {
+		t.Errorf("latency %v from an answer without a known start", b[0].Latency)
 	}
 }

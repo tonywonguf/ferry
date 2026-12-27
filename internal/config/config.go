@@ -95,6 +95,10 @@ type Health struct {
 type Pool struct {
 	Strategy string   `json:"strategy"`
 	Backends []string `json:"backends"`
+	// MaxInflight limits the requests that one backend works on at the same
+	// time. A request that gets no slot in 100 ms (5 ms in an overload) gets a
+	// 503. The right value is the number of workers of the backend. 0 is no limit.
+	MaxInflight int `json:"max_inflight"`
 	// Protocol is "http1" (default), "h2c" (http backends) or "h2" (https backends).
 	Protocol string `json:"protocol"`
 	// HealthCheck is "http" (default), "grpc" (needs protocol h2c or h2) or "tcp".
@@ -262,6 +266,9 @@ func (c *Config) validate(getenv func(string) string) error {
 			}
 		default:
 			return fmt.Errorf("pool %q: unknown health_check %q", name, p.HealthCheck)
+		}
+		if p.MaxInflight < 0 {
+			return fmt.Errorf("pool %q: max_inflight must not be negative", name)
 		}
 		if p.ConnectTimeout < 0 || p.ResponseTimeout < 0 {
 			return fmt.Errorf("pool %q: connect_timeout and response_timeout must be positive", name)

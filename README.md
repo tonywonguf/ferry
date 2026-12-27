@@ -34,6 +34,11 @@ not claimed. Every number in this file comes from a test or from
 - **Failures in the traffic** mark a backend down after 5 in a row, before the
   health check sees the problem. Only good health checks mark it up again. If
   no backend is up, ferry uses all of them. Errors of the client do not count.
+- **Overload protection**: with `max_inflight` a backend works on at most that
+  many requests at a time. When all are full, a request waits in one line in
+  ferry: 100 ms at most, or 5 ms when the line was not empty for 100 ms. Then
+  it gets a 503 with `Retry-After: 1`. Streams, downloads and slow uploads take
+  no slot.
 - **Timeouts**: `connect_timeout` for a new connection and `response_timeout`
   from the end of the request to the response header (504).
 - **JWT auth (HS256)**: `Authorization: Bearer <token>`. The alg must be
@@ -102,7 +107,7 @@ not claimed. Every number in this file comes from a test or from
 | `h2c` | serve HTTP/2 without TLS next to HTTP/1.1 (not with `tls`) |
 | `trusted_proxies` | IPs or CIDR ranges whose `X-Forwarded-For` is believed (default none) |
 | `health` | `interval` (2s), `timeout` (1s), `path` (`/`), `down_after` (3), `up_after` (2) |
-| `pools.<name>` | `backends` (http or https URLs), `strategy` (`round_robin`, `least_requests`, `peak_ewma`), `protocol` (`http1`, `h2c`, `h2`), `health_check` (`http`, `grpc` for `grpc.health.v1`, `tcp`), `connect_timeout` (1s), `response_timeout` (30s for `http1`, none for `h2c` and `h2`), `tls_ca_file`, `tls_server_name` |
+| `pools.<name>` | `backends` (http or https URLs), `strategy` (`round_robin`, `least_requests`, `peak_ewma`), `protocol` (`http1`, `h2c`, `h2`), `health_check` (`http`, `grpc` for `grpc.health.v1`, `tcp`), `max_inflight` (no limit), `connect_timeout` (1s), `response_timeout` (30s for `http1`, none for `h2c` and `h2`), `tls_ca_file`, `tls_server_name` |
 | `routes[]` | `name`, `host` (empty = any), `path_prefix` (`/v1` and `/v1/` are the same), `pool`, `rate_limit` (`rate` per second, `burst`), `auth` (`type` `none` or `jwt`, `secret_env`, `require_exp`) |
 
 The JWT secret is read from the environment variable named in `secret_env`,

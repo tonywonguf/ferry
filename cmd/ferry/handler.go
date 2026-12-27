@@ -119,7 +119,8 @@ func newPoolState(name string, pc config.Pool, cfg *config.Config, old *poolStat
 	}
 	hc := cfg.Health
 	ps.settings = balance.Settings{
-		Strategy: pc.Strategy,
+		Strategy:    pc.Strategy,
+		MaxInflight: pc.MaxInflight,
 		Check: balance.Check{
 			Probe:     balance.NewProbe(pc.HealthCheck, &http.Client{Transport: ps.base}, hc.Path),
 			Interval:  time.Duration(hc.Interval),
@@ -216,6 +217,9 @@ func proxyError(w http.ResponseWriter, r *http.Request, err error) {
 		sw.status, sw.wrote = statusClientGone, true
 	case err == upstream.ErrClient:
 		http.Error(w, "bad request body", http.StatusBadRequest)
+	case err == balance.ErrOverloaded:
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "overloaded", http.StatusServiceUnavailable)
 	case upstream.IsTimeout(err):
 		http.Error(w, "the backend did not answer in time", http.StatusGatewayTimeout)
 	default:
@@ -328,7 +332,7 @@ func (s *Server) serve(w *statusWriter, r *http.Request, rs *routeState) {
 
 // writePools writes the state of the pools for the metrics page.
 func (s *Server) writePools(w io.Writer) {
-	var up, open, latency, repeated, denied strings.Builder
+	var up, open, busy, latency, repeated, denied, waiting, refused strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(s.pools)) {
 		backends, stats := s.pools[name].pool.Status()
 		for _, b := range backends {
@@ -337,12 +341,15 @@ func (s *Server) writePools(w io.Writer) {
 				n = 1
 			}
 			fmt.Fprintf(&up, "ferry_backend_up{pool=%q,backend=%q} %d\n", name, b.URL, n)
+			fmt.Fprintf(&busy, "ferry_backend_inflight{pool=%q,backend=%q} %d\n", name, b.URL, b.Busy)
 			if b.Latency > 0 {
 				fmt.Fprintf(&latency, "ferry_backend_latency_seconds{pool=%q,backend=%q} %g\n", name, b.URL, b.Latency.Seconds())
 			}
 			fmt.Fprintf(&open, "ferry_backend_open_requests{pool=%q,backend=%q} %d\n", name, b.URL, b.Open)
 		}
 		fmt.Fprintf(&repeated, "ferry_retries_total{pool=%q} %d\n", name, stats.Repeated)
+		fmt.Fprintf(&waiting, "ferry_waiting_requests{pool=%q} %d\n", name, stats.Waiting)
+		fmt.Fprintf(&refused, "ferry_refused_total{pool=%q} %d\n", name, stats.Refused)
 		fmt.Fprintf(&denied, "ferry_retries_denied_total{pool=%q} %d\n", name, stats.NoBudget)
 	}
 	page := func(name, kind, help string, lines *strings.Builder) {
@@ -350,6 +357,9 @@ func (s *Server) writePools(w io.Writer) {
 	}
 	page("ferry_backend_up", "gauge", "Backend health: 1 up, 0 marked down.", &up)
 	page("ferry_backend_open_requests", "gauge", "Requests that use the backend.", &open)
+	page("ferry_backend_inflight", "gauge", "Requests that wait for the response header. max_inflight limits them.", &busy)
+	page("ferry_waiting_requests", "gauge", "Requests that wait for a backend with a free slot.", &waiting)
+	page("ferry_refused_total", "counter", "Requests that got a 503, because all backends were full.", &refused)
 	page("ferry_backend_latency_seconds", "gauge", "Average latency that peak_ewma uses.", &latency)
 	page("ferry_retries_total", "counter", "Failed attempts that ferry repeated on another backend.", &repeated)
 	page("ferry_retries_denied_total", "counter", "Failed attempts that ferry did not repeat, because the budget was empty.", &denied)

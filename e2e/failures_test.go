@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -382,5 +384,85 @@ func TestPeakEWMA(t *testing.T) {
 	if r.Requests < 2500 || toBad.Load() > 30 || toSlow.Load() > 30 || r.Errors != toBad.Load() {
 		t.Errorf("%d requests, %d failed, %d to the failing and %d to the slow backend", r.Requests, r.Errors, toBad.Load(), toSlow.Load())
 	}
+	if m := grepLines(f.metrics(t), "ferry_backend_latency_seconds"); strings.Count(m, "\n") != 4 {
+		t.Errorf("want a latency for each backend:\n%s", m)
+	}
 	t.Logf("%d requests, %d to the failing and %d to the slow backend\n%s", r.Requests, toBad.Load(), toSlow.Load(), grepLines(f.metrics(t), "ferry_backend_latency"))
+}
+
+// Clients want two times what the backends can do. With max_inflight ferry
+// answers what is possible fast, and refuses the rest at once.
+func TestOverloadIsRefusedEarly(t *testing.T) {
+	const workers, service = 4, 10 * time.Millisecond // 400 requests per second for each backend
+	backend := func() string {
+		free := make(chan bool, workers)
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			free <- true
+			defer func() { <-free }()
+			time.Sleep(service)
+		}))
+		t.Cleanup(s.Close)
+		return host(s)
+	}
+	f := startFerry(t, poolCfg(`"strategy":"least_requests","max_inflight":6,`, `"health":{"interval":"1h"},`, backend(), backend()))
+	r, err := loadgen.Run(context.Background(), loadgen.Config{URL: f.url("/"), Concurrency: 200, Duration: 4 * time.Second, Proto: "http1", Rate: 1600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, refused := r.Codes[200], r.Codes[503]
+	t.Logf("%d answered, %d refused, p90 %.0f µs, p99 %.0f µs", ok, refused, r.P90, r.P99)
+	// 4 s at 800 per second are 3,200 answers. No request waits longer than
+	// 100 ms in the line. The time in the backend comes on top.
+	if ok < 2600 || len(r.Codes) != 2 || r.P99 > 200_000 {
+		t.Errorf("codes %v, p90 %.0f µs, p99 %.0f µs", r.Codes, r.P90, r.P99)
+	}
+	// The load ends while some requests are open, and the client does not count
+	// these. ferry must give back their slots soon.
+	number := func(m, name string) (sum int64) {
+		for _, l := range regexp.MustCompile(`(?m)^`+name+`\{.*\} (\d+)$`).FindAllStringSubmatch(m, -1) {
+			n, _ := strconv.ParseInt(l[1], 10, 64)
+			sum += n
+		}
+		return sum
+	}
+	var m string
+	for range 100 {
+		m = f.metrics(t)
+		if number(m, "ferry_backend_inflight")+number(m, "ferry_waiting_requests")+number(m, "ferry_backend_open_requests") == 0 {
+			if n := number(m, "ferry_refused_total"); n < refused || n > refused+200 {
+				t.Errorf("ferry counts %d refused requests, the client %d", n, refused)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Errorf("requests or slots are still in use after the load:\n%s", m)
+}
+
+// Clients that send their body slowly do not take the slots from others.
+func TestSlowUploadsHoldNoSlot(t *testing.T) {
+	be := startBackend(t, "A", false)
+	f := startFerry(t, poolCfg(`"max_inflight":2,`, `"health":{"interval":"1h"},`, be.addr))
+	for range 10 {
+		c, err := net.Dial("tcp", f.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		fmt.Fprint(c, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nabc")
+		time.Sleep(120 * time.Millisecond)
+	}
+	if code, body, _ := get(t, client(), f.url("/"), nil); code != 200 || body != "A" {
+		t.Errorf("%d %q while 10 clients upload slowly", code, body)
+	}
+	// With both slots taken, the refusal says when to come back.
+	hang := newBreaker(t, "hang")
+	g := startFerry(t, poolCfg(`"max_inflight":1,`, `"health":{"interval":"1h"},`, host(hang.Server)))
+	go http.Get(g.url("/"))
+	for hang.n.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if code, _, h := get(t, client(), g.url("/"), nil); code != 503 || h.Get("Retry-After") != "1" {
+		t.Errorf("status %d, Retry-After %q, want 503 and 1", code, h.Get("Retry-After"))
+	}
 }

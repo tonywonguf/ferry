@@ -43,8 +43,8 @@ func simulate(t *testing.T, strategy string, behave func(host string, at time.Du
 			if at > time.Minute {
 				break
 			}
-			b := p.Pick()
-			o := behave(b.URL.Host, at)
+			l := p.get()
+			o := behave(l.Backend.URL.Host, at)
 			d := o.mean
 			if d >= time.Millisecond {
 				d = time.Duration(rnd.ExpFloat64() * float64(d))
@@ -52,14 +52,14 @@ func simulate(t *testing.T, strategy string, behave func(host string, at time.Du
 			r.requests++
 			if at > 45*time.Second {
 				late++
-				if b.URL.Host == "c" {
+				if l.Backend.URL.Host == "c" {
 					lateC++
 				}
 			}
 			wg.Go(func() {
 				time.Sleep(d)
-				p.Answered(b, d, o.bad)
-				p.Release(b)
+				l.Answered(d, o.bad)
+				l.Release()
 				mu.Lock()
 				defer mu.Unlock()
 				took = append(took, d)
@@ -125,33 +125,34 @@ func TestLatencyAverage(t *testing.T) {
 		}
 		at := func(b *Backend) float64 { return b.latency.at(time.Now(), -1) }
 		is("mean without samples", p.meanLatency(time.Now()), 0)
-		if order := p.Pick().URL.Host + p.Pick().URL.Host + p.Pick().URL.Host; order != "abc" {
+		x, y, z := p.get(), p.get(), p.get()
+		if order := x.Backend.URL.Host + y.Backend.URL.Host + z.Backend.URL.Host; order != "abc" {
 			t.Errorf("picks without samples: %s", order)
 		}
-		for _, b := range p.backends {
-			p.Release(b)
-		}
-		p.Answered(a, 3*time.Millisecond, true)
+		x.Release()
+		y.Release()
+		z.Release()
+		p.on(a).Answered(3*time.Millisecond, true)
 		is("a first error of the first backend", at(a), 0.003)
 		a.latency = latency{}
-		p.Answered(a, 100*time.Millisecond, false)
+		p.on(a).Answered(100*time.Millisecond, false)
 		is("first sample", at(a), 0.1)
 		is("no sample", at(b), -1)
 		time.Sleep(10 * time.Second)
 		is("after 10 s", at(a), 0.1/math.E)
-		p.Answered(a, 10*time.Millisecond, false)
+		p.on(a).Answered(10*time.Millisecond, false)
 		is("a lower sample", at(a), 0.1/math.E+0.01*(1-1/math.E))
-		p.Answered(a, 200*time.Millisecond, false)
+		p.on(a).Answered(200*time.Millisecond, false)
 		is("a higher sample", at(a), 0.2)
-		p.Answered(a, -1, true)
+		p.on(a).Answered(-1, true)
 		is("an unknown time", at(a), 0.2)
-		p.Answered(b, time.Millisecond, true)
+		p.on(b).Answered(time.Millisecond, true)
 		is("a first error counts from the mean", at(b), 0.4)
 		is("mean", p.meanLatency(time.Now()), 0.3)
-		p.Failed(b, time.Second, nil)
+		p.on(b).Failed(time.Second, nil)
 		is("a slow failure", at(b), 1)
 		for range 10 {
-			p.Failed(b, 0, nil)
+			p.on(b).Failed(0, nil)
 		}
 		is("the limit", at(b), 10)
 		if st, _ := p.Status(); st[0].Latency != 200*time.Millisecond || st[2].Latency != 0 {
@@ -161,7 +162,7 @@ func TestLatencyAverage(t *testing.T) {
 		// a: 0.2 s, b: 10 s, c: unknown, so the mean of 5.1 s.
 		var order string
 		for range 26 {
-			order += p.Pick().URL.Host
+			order += p.get().Backend.URL.Host
 		}
 		if want := "aaaaaaaaaaaaaaaaaaaaaaaaac"; order != want {
 			t.Errorf("picks %s, want %s", order, want)
@@ -169,8 +170,8 @@ func TestLatencyAverage(t *testing.T) {
 
 		// The other strategies do not keep averages.
 		q := newPool(config.RoundRobin, "a")
-		q.Answered(q.backends[0], time.Second, false)
-		if q.UsesLatency() || !p.UsesLatency() || !q.backends[0].latency.since.IsZero() {
+		q.on(q.backends[0]).Answered(time.Second, false)
+		if q.get().Timed || !p.get().Timed || !q.backends[0].latency.since.IsZero() {
 			t.Error("only peak_ewma uses the latency")
 		}
 	})

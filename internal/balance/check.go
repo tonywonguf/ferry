@@ -76,5 +76,9 @@ func (p *Pool) checked(b *Backend, c Check, err error) bool {
 			b.up, b.failures = true, 0
 		}
 	}
-	return b.up != was
+	if b.up == was {
+		return false
+	}
+	p.serveLine()
+	return true
 }
