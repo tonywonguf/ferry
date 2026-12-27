@@ -325,6 +325,14 @@ func TestReloadKeepsWhatDidNotChange(t *testing.T) {
 // When a pool leaves the configuration, its health checks and its idle
 // connections end.
 func TestReloadStopsOldPools(t *testing.T) {
+	gone := config.Pool{Backends: []string{"http://127.0.0.1:1"}}
+	t.Run("other name", func(t *testing.T) { testStopsOldPool(t, "q", gone) })
+	gone.ConnectTimeout = config.Duration(time.Second)
+	t.Run("other connections", func(t *testing.T) { testStopsOldPool(t, "p", gone) })
+}
+
+// testStopsOldPool replaces the pool p by next with a reload.
+func testStopsOldPool(t *testing.T, name string, next config.Pool) {
 	var checks atomic.Int64
 	open := map[net.Conn]bool{}
 	var mu sync.Mutex
@@ -358,7 +366,7 @@ func TestReloadStopsOldPools(t *testing.T) {
 		}
 	}
 	wait("health check", func() bool { return checks.Load() > 2 })
-	cur = &config.Config{Health: health, Pools: map[string]config.Pool{"q": {Backends: []string{"http://127.0.0.1:1"}}}, Routes: []config.Route{{Name: "r", PathPrefix: "/", Pool: "q"}}}
+	cur = &config.Config{Health: health, Pools: map[string]config.Pool{name: next}, Routes: []config.Route{{Name: "r", PathPrefix: "/", Pool: name}}}
 	if err := rel.Reload(); err != nil {
 		t.Fatal(err)
 	}
