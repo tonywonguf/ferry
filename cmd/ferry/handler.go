@@ -105,17 +105,18 @@ func NewServer(cfg *config.Config, now func() time.Time, old *Server) (*Server, 
 }
 
 func newPoolState(name string, pc config.Pool, cfg *config.Config, old *poolState) (*poolState, error) {
-	ps := &poolState{}
 	key, err := transportKey(pc)
 	if err != nil {
 		return nil, err
 	}
-	if old != nil && old.baseKey == key {
-		ps.base, ps.baseKey = old.base, key
+	ps := &poolState{baseKey: key}
+	if old != nil && old.baseKey != key {
+		old = nil // requests of the old pool must not use a new backend with old connections
+	}
+	if old != nil {
+		ps.base = old.base
 	} else if ps.base, err = newTransport(pc); err != nil {
 		return nil, err
-	} else {
-		ps.baseKey = key
 	}
 	hc := cfg.Health
 	ps.settings = balance.Settings{
@@ -155,24 +156,21 @@ func newPoolState(name string, pc config.Pool, cfg *config.Config, old *poolStat
 // Start gives the pools the new settings, starts the health checks of new
 // pools, and ends what only old used. Nothing in it can fail.
 func (s *Server) Start(ctx context.Context, old *Server) {
-	for name, ps := range s.pools {
-		if old == nil || old.pools[name] == nil {
-			var cctx context.Context
-			cctx, ps.stop = context.WithCancel(ctx)
-			go ps.pool.RunChecks(cctx)
-		} else {
-			ps.pool.Update(ps.settings)
-		}
-	}
 	if old == nil {
-		return
+		old = &Server{}
+	}
+	for name, ps := range s.pools {
+		if was := old.pools[name]; was != nil && was.pool == ps.pool {
+			ps.pool.Update(ps.settings)
+			continue
+		}
+		var cctx context.Context
+		cctx, ps.stop = context.WithCancel(ctx)
+		go ps.pool.RunChecks(cctx)
 	}
 	for name, was := range old.pools {
-		ps := s.pools[name]
-		if ps == nil {
+		if ps := s.pools[name]; ps == nil || ps.pool != was.pool {
 			was.stop()
-		}
-		if ps == nil || ps.base != was.base {
 			was.base.CloseIdleConnections()
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tonywonguf/ferry/internal/balance"
 )
@@ -50,6 +51,7 @@ var (
 	errDialDue = &net.OpError{Op: "dial", Err: os.ErrDeadlineExceeded}
 	errReset   = &net.OpError{Op: "read", Err: errors.New("connection reset")}
 	errDue     = &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}
+	errInvalid = errors.New("net/http: invalid trailer")
 )
 
 // TestRepeatRule goes through each kind of request and each kind of failure.
@@ -85,6 +87,7 @@ func TestRepeatRule(t *testing.T) {
 		{"PUT without a body, broken", "PUT", false, false, errReset, false, 1},
 		{"DELETE, broken", "DELETE", false, false, errReset, false, 1},
 		{"unknown method, broken", "get", false, false, errReset, false, 1},
+		{"GET, but the request is not valid", "GET", false, false, errInvalid, false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := pool("a", "b", "c", "d")
@@ -118,6 +121,50 @@ func TestRepeatRule(t *testing.T) {
 				t.Errorf("%d requests still open", n)
 			}
 		})
+	}
+}
+
+// With an Idempotency-Key net/http itself sends a request again on a new
+// connection. When that dial fails, the first backend may have done the work.
+func TestIdempotencyKey(t *testing.T) {
+	for _, tc := range []struct {
+		method, key string
+		attempts    int
+	}{{"POST", "Idempotency-Key", 1}, {"POST", "X-Idempotency-Key", 1}, {"GET", "Idempotency-Key", 3}, {"POST", "Other", 3}} {
+		n := 0
+		req := httptest.NewRequest(tc.method, "http://edge/", nil)
+		req.Header.Set(tc.key, "1")
+		send(t, pool("a", "b", "c", "d"), func(*http.Request) (*http.Response, error) { n++; return nil, errDial }, req)
+		if n != tc.attempts {
+			t.Errorf("%s with %s: %d attempts, want %d", tc.method, tc.key, n, tc.attempts)
+		}
+	}
+}
+
+// HTTP/2 returns an error only after the Read of the body has ended. A client
+// that waits for the first answer sends nothing more, so Close must end it.
+func TestCloseEndsARead(t *testing.T) {
+	r, w := io.Pipe()
+	defer w.Close()
+	p := pool("a", "b")
+	req := httptest.NewRequest("POST", "http://edge/", r)
+	_, err := send(t, p, func(r *http.Request) (*http.Response, error) {
+		done := make(chan bool)
+		go func() { io.ReadAll(r.Body); close(done) }()
+		time.Sleep(10 * time.Millisecond)
+		r.Body.Close()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("the read did not end")
+		}
+		if n, err := r.Body.Read(make([]byte, 1)); n != 0 || err == nil {
+			t.Errorf("read after the end: %d bytes, error %v", n, err)
+		}
+		return nil, errReset
+	}, req)
+	if err != errReset {
+		t.Errorf("error %v: the client is not to blame", err)
 	}
 }
 
@@ -171,6 +218,9 @@ func TestWhoIsToBlame(t *testing.T) {
 	}
 	if up, _ := upAfter(t, 20, func(*http.Request) (*http.Response, error) { return &http.Response{StatusCode: 503}, nil }, get); !up {
 		t.Error("a 503 is an answer")
+	}
+	if up, err := upAfter(t, 20, func(*http.Request) (*http.Response, error) { return nil, errInvalid }, get); !up || err != errInvalid {
+		t.Errorf("up %v, error %v: a request that is not valid is not the fault of the backend", up, err)
 	}
 	left := func() *http.Request {
 		ctx, cancel := context.WithCancel(context.Background())
