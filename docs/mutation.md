@@ -1,11 +1,60 @@
-# Mutation testing, milestone 3
+# Mutation testing
+
+A tool plants one small fault at a time and runs the tests. If no test fails,
+the fault "survives". Then the code has a gap, or the fault changes nothing.
+
+## Change "stay up", 2026-12-27
+
+Scope: all Go code of ferry that changed since commit `7371c25` (retries, health,
+`peak_ewma`, `max_inflight`, path rule, drain, speed). The tool runs the component
+tests only.
+
+```sh
+gremlins unleash --diff 7371c25 --workers 2 --test-cpu 2 --timeout-coefficient 10 \
+  -E '^e2e/' -E '_test\.go$' -E '^bench/' .
+```
+
+| Planted | Found | Survived | No component test | Run timed out | Score |
+|---|---|---|---|---|---|
+| 292 | 267 | 17 | 7 | 1 | 94.0 % |
+
+If the 7 faults without a component test count as survivors, the score is 91.8 %.
+They are in `main`, in `Hijack` and in the TCP check. The end-to-end tests run
+this code as a separate process, and the tool does not see that.
+
+The 17 survivors:
+
+| Place | Fault | Result |
+|---|---|---|
+| handler.go, `up != "" && ...` (2 faults) | wrong `Upgrade` rule | found by the end-to-end tests |
+| handler.go, `name[0] != 'X'` | headers like `X_Forwarded_For` pass | found by the end-to-end tests |
+| handler.go, `!w.wrote \|\| code >= 200` | a 1xx answer counts as the final one | found by the end-to-end tests |
+| handler.go, `b.Latency <= 0` | no latency on the metrics page | found by the end-to-end tests |
+| upstream.go, `return 1` (early answer) | an unknown latency counts as 1 ns | a gap. `TestNoSampleForAnEarlyAnswer` now finds it |
+| upstream.go, `return 1` (zero start) | the same for the other strategies | equivalent: they do not read the latency |
+| handler.go, flush interval `1` | gRPC flush after 1 ns | equivalent for each client |
+| handler.go, `code > 200` | a 200 is not saved | equivalent: 200 is the default |
+| handler.go, `b.Latency >= 0` | a latency of 0 on the metrics page | not important |
+| latency.go, `took <= 0` and `sample <= old` | the border of a comparison | equivalent: time is never exactly 0, and equal values give the same result |
+| line.go, `> waitShort` | the border is 1 ns later | equivalent |
+| probe.go, `>= 299` | status 299 is a failure | not important |
+| main.go, transport.go (3 faults) | 10 s and 30 s | tuning values |
+
+About 30 more faults were planted by hand and run against all tests, the
+end-to-end tests too. Examples: a pool keeps its state after a change of the CA, SIGTERM does not
+wait for the open requests, the copy buffers are not shared, an error counts
+without the average of the pool. Two of them survived at first. One was a check
+that did nothing, and it is removed. The other was a gap, and it has a test
+now.
+
+## Milestone 3, 2026-12-10
 
 Date: 2026-12-10. The scope is the Go files that changed since milestone 2
 (`git diff <milestone-2 commit>`), test files and `e2e/` excluded. Each run
 used a scratch `HOME`, `GOCACHE` and `GOPATH` under `/tmp`, `nice -n 19`,
 2 workers, and a 4 GB memory cap.
 
-## 1. Operator mutants (gremlins)
+### 1. Operator mutants (gremlins)
 
 Tool: gremlins (the `dev` build), command:
 
@@ -63,7 +112,7 @@ bench/stats 100%, bench/cmd/report 82.2%.
 
 No gap survivor is left.
 
-## 2. Hand-written mutants (domain risks)
+### 2. Hand-written mutants (domain risks)
 
 Each mutant is a find-and-replace on one source file. A small runner applies
 one mutant at a time and runs `go test -count=1 ./...` (component and e2e
@@ -93,7 +142,7 @@ c9 is equivalent: the limiter only refuses when a token is missing, and then
 it returns a wait of at least 1 ns, so `ceil(wait.Seconds())` is already at
 least 1. The floor is a guard that never triggers.
 
-## Summary
+### Summary
 
 ```
 Mutation run: gremlins dev, scope: Go files changed since milestone 2, 1 min per run

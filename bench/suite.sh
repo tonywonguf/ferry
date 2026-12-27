@@ -21,7 +21,8 @@
 # "busy" (percent of CPU time other programs used just before) and
 # "throttled_ms" (time that a CPU quota of our control group stopped us).
 # "proxy_cpu_ms" is the CPU time of the proxy during warm-up and run.
-# bench/cmd/table leaves out runs over the limits and says how many.
+# bench/cmd/table leaves out runs over the limits and says how many. A run that a
+# quota stopped is done again, at most two times.
 set -euo pipefail
 
 BACKEND_CPUS=${BACKEND_CPUS:-2,4}
@@ -43,6 +44,7 @@ CONNS_h2=${CONNS_h2:-32}
 CONNS_grpc=${CONNS_grpc:-8}
 MAX_BUSY=${MAX_BUSY:-5}   # start a run only when other load is at most this percent
 MAX_WAIT=${MAX_WAIT:-600} # after this many seconds the run starts and is marked noisy
+MIN_CPUS=${MIN_CPUS:-6}   # wait also while a CPU quota allows us fewer CPUs than this
 P=${P:-187}               # port prefix
 BIN=${BIN:-}
 OUT=${OUT:-bench/results/$(date -u +%Y%m%dT%H%M%SZ)}
@@ -239,6 +241,17 @@ throttled() {
 	done
 	echo "$sum"
 }
+# allowed prints how many CPUs the quotas above this process allow.
+allowed() {
+	local cg q p min=999
+	cg=$(sed -n 's/^0:://p' /proc/self/cgroup)
+	while [ -n "$cg" ] && [ "$cg" != / ]; do
+		read -r q p < "/sys/fs/cgroup$cg/cpu.max" 2>/dev/null || q=max
+		if [ "$q" != max ] && [ $((q / p)) -lt "$min" ]; then min=$((q / p)); fi
+		cg=${cg%/*}
+	done
+	echo "$min"
+}
 # cputime prints the CPU time in milliseconds that processes used so far.
 cputime() {
 	local p sum=0 a
@@ -249,11 +262,15 @@ cputime() {
 	echo $((sum * 1000 / $(getconf CLK_TCK)))
 }
 one() { # PROXY MODE RATE RUN
+	local _
+	for _ in 1 2 3; do try "$@"; [ "$stopped" -gt 20 ] || return 0; done
+}
+try() {
 	local proxy=$1 mode=$2 rate=$3 run=$4 waited=0 b t0 c0 k args addr line base=${port[$1]}
-	while b=$(busy); [ "$b" -gt "$MAX_BUSY" ] && [ "$waited" -lt "$MAX_WAIT" ]; do sleep 4; waited=$((waited + 5)); done
+	while b=$(busy); { [ "$b" -gt "$MAX_BUSY" ] || [ "$(allowed)" -lt "$MIN_CPUS" ]; } && [ "$waited" -lt "$MAX_WAIT" ]; do sleep 4; waited=$((waited + 5)); done
 	case $mode in
 	h1) k=1; addr=$([ "$base" = direct ] && echo "$B1" || echo "127.0.0.1:${base}1"); args="-proto h1 -threads $LOAD_THREADS -conns $CONNS_h1" ;;
-	h2) k=2; [ "$base" = direct ] && return; addr=127.0.0.1:${base}2; args="-proto h2 -conns $CONNS_h2" ;;
+	h2) k=2; [ "$base" = direct ] && { stopped=0; return; }; addr=127.0.0.1:${base}2; args="-proto h2 -conns $CONNS_h2" ;;
 	grpc) k=3; addr=$([ "$base" = direct ] && echo "$BG" || echo "127.0.0.1:${base}3"); args="-proto h2c -grpc -path /pkg.Echo/Say -conns $CONNS_grpc" ;;
 	esac
 	# shellcheck disable=SC2086
@@ -261,8 +278,9 @@ one() { # PROXY MODE RATE RUN
 	# shellcheck disable=SC2086
 	line=$(taskset -c "$LOAD_CPUS" "$BIN/openload" -addr "$addr" $args -rate "$rate" -d "$DUR" -warmup "$WARM" \
 		-seed "$run" -run "$run" -target "$proxy")
+	stopped=$((($(throttled) - t0) / 1000))
 	# shellcheck disable=SC2086
-	echo "{\"mode\":\"$mode\",\"proxy_cpu_ms\":$(($(cputime ${procs[$proxy-$k]:-}) - c0)),\"busy\":$b,\"throttled_ms\":$((($(throttled) - t0) / 1000)),${line#\{}" >> "$OUT/results.jsonl"
+	echo "{\"mode\":\"$mode\",\"proxy_cpu_ms\":$(($(cputime ${procs[$proxy-$k]:-}) - c0)),\"busy\":$b,\"throttled_ms\":$stopped,${line#\{}" >> "$OUT/results.jsonl"
 }
 for run in $(seq "$FIRST" $((FIRST + RUNS - 1))); do
 	for mode in $MODES; do

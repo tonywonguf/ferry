@@ -11,6 +11,17 @@ ferry SHALL answer 400 when the loose reading of a path has a dot segment, or wh
 - **WHEN** one route covers all readings of `/files/a%2Fb` or `/caf%C3%A9`
 - **THEN** the backend gets the path unchanged
 
+### Requirement: One reading of the request
+ferry SHALL pass the query as the client wrote it. ferry SHALL NOT pass `X-Original-URL`, `X-Rewrite-URL`, or a header whose name is the same as one that ferry sets when `_` is read as `-`.
+
+#### Scenario: Query with a semicolon
+- **WHEN** a client sends `/a?x=1;y=2&z=3`
+- **THEN** the backend gets the same query
+
+#### Scenario: Second name of a trusted header
+- **WHEN** a client sends `X_Forwarded_For: 10.0.0.1`
+- **THEN** the backend does not get this header
+
 ### Requirement: Private metrics
 ferry SHALL serve `/metrics` only on `admin_listen`.
 

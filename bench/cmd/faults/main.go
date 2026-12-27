@@ -61,6 +61,7 @@ var (
 	proxyCPUs  = flag.String("proxy-cpus", "", "taskset list for the proxy")
 	otherCPUs  = flag.String("backend-cpus", "", "taskset list for the backends")
 	maxBusy    = flag.Int("max-busy", 5, "wait until other programs use at most this percent of the CPU")
+	minCPUs    = flag.Int("min-cpus", 6, "wait also while a CPU quota allows us fewer CPUs than this")
 	maxWait    = flag.Duration("max-wait", 2*time.Minute, "after this time the run starts anyway")
 	dir        string
 )
@@ -282,7 +283,7 @@ type line struct {
 func load(c *cluster, rate float64, d time.Duration, conns, run int, body string) line {
 	var l line
 	for t := time.Now(); ; {
-		if l.Busy = busy(); l.Busy <= *maxBusy || time.Since(t) > *maxWait {
+		if l.Busy = busy(); (l.Busy <= *maxBusy && allowed() >= *minCPUs) || time.Since(t) > *maxWait {
 			break
 		}
 		time.Sleep(4 * time.Second)
@@ -297,9 +298,12 @@ func load(c *cluster, rate float64, d time.Duration, conns, run int, body string
 	return l
 }
 
-func (l line) print(name string) {
+// print writes the line. It reports whether the run was good: when a quota
+// stopped us, main runs the scenario again.
+func (l line) print(name string) bool {
 	l.Scenario = name
 	json.NewEncoder(os.Stdout).Encode(l)
+	return l.Throttled <= 20
 }
 
 // breakLater sends sig to each backend after 3 s of load. The load begins
@@ -328,7 +332,7 @@ func (c *cluster) count(i int) int {
 	return n
 }
 
-func broken(run int, name string) {
+func broken(run int, name string) bool {
 	ms := 2 * time.Millisecond
 	var c *cluster
 	switch name {
@@ -357,19 +361,19 @@ func broken(run int, name string) {
 			l.Attempts += c.count(i)
 		}
 	}
-	l.print(name)
+	return l.print(name)
 }
 
-func slow(run int) {
+func slow(run int) bool {
 	fast := be(0, 2*time.Millisecond)
 	c := setup(fast, fast, be(0, 100*time.Millisecond), fast)
 	defer c.stop()
-	load(c, 1000, 8*time.Second, 512, run, "").print("slow")
+	return load(c, 1000, 8*time.Second, 512, run, "").print("slow")
 }
 
 // overload measures what the two backends can do with 16 clients that wait for
 // each answer (one per worker, so no line forms), then sends factor times it.
-func overload(run int, factor float64) {
+func overload(run int, factor float64) bool {
 	b := be(8, 5*time.Millisecond, "-exp")
 	c := setup(b, b)
 	defer c.stop()
@@ -379,14 +383,14 @@ func overload(run int, factor float64) {
 	}
 	l := load(c, factor*capacity.RPS, 8*time.Second, 4000, run, "")
 	l.Capacity = capacity.RPS
-	l.print(fmt.Sprintf("overload x%g", factor))
+	return l.print(fmt.Sprintf("overload x%g", factor))
 }
 
-func reload(run int) {
+func reload(run int) bool {
 	c := setup(be(0, 2*time.Millisecond), be(0, 2*time.Millisecond))
 	defer c.stop()
 	if c.proxy == nil {
-		return // a reload of the others starts new processes, that is another test
+		return true // a reload of the others starts new processes, that is another test
 	}
 	c.backends[1].Process.Signal(syscall.SIGKILL)
 	time.Sleep(8 * time.Second) // the health checks need up to 3 x 2 s
@@ -400,7 +404,7 @@ func reload(run int) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}()
-	load(c, 5000, 7*time.Second, 1000, run, "").print("reload")
+	return load(c, 5000, 7*time.Second, 1000, run, "").print("reload")
 }
 
 // busy returns the percent of CPU time in use over one second.
@@ -423,19 +427,49 @@ func busy() int {
 	return 100 * ((t2 - t1) - (i2 - i1)) / max(t2-t1, 1)
 }
 
-// throttled returns how many microseconds the CPU quotas of the control groups
-// above this process have stopped it so far.
-func throttled() (sum int) {
+// groups calls f with the directory of each control group above this process.
+func groups(f func(dir string)) {
 	b, _ := os.ReadFile("/proc/self/cgroup")
 	_, group, _ := strings.Cut(strings.TrimSpace(string(b)), "0::")
 	for ; len(group) > 1; group = filepath.Dir(group) {
-		stat, _ := os.ReadFile("/sys/fs/cgroup" + group + "/cpu.stat")
+		f("/sys/fs/cgroup" + group)
+	}
+}
+
+// allowed returns how many CPUs the quotas of our control groups allow.
+func allowed() int {
+	n := 999
+	groups(func(dir string) {
+		b, _ := os.ReadFile(dir + "/cpu.max")
+		if f := strings.Fields(string(b)); len(f) == 2 && f[0] != "max" {
+			quota, _ := strconv.Atoi(f[0])
+			period, _ := strconv.Atoi(f[1])
+			n = min(n, quota/max(period, 1))
+		}
+	})
+	return n
+}
+
+// throttled returns how many microseconds the CPU quotas of the control groups
+// above this process have stopped it so far.
+func throttled() (sum int) {
+	groups(func(dir string) {
+		stat, _ := os.ReadFile(dir + "/cpu.stat")
 		if _, rest, ok := strings.Cut(string(stat), "throttled_usec "); ok {
 			n, _ := strconv.Atoi(strings.Fields(rest)[0])
 			sum += n
 		}
-	}
+	})
 	return sum
+}
+
+// again runs a scenario until a run is good, at most three times.
+func again(f func() bool) {
+	for range 3 {
+		if f() {
+			return
+		}
+	}
 }
 
 func main() {
@@ -450,15 +484,15 @@ func main() {
 		for s := range strings.SplitSeq(*scenario, ",") {
 			switch s {
 			case "kill", "killpost", "hang", "fail500", "outage":
-				broken(run, s)
+				again(func() bool { return broken(run, s) })
 			case "slow":
-				slow(run)
+				again(func() bool { return slow(run) })
 			case "overload":
 				for _, f := range []float64{0.7, 0.9, 1.5, 2, 3} {
-					overload(run, f)
+					again(func() bool { return overload(run, f) })
 				}
 			case "reload":
-				reload(run)
+				again(func() bool { return reload(run) })
 			default:
 				log.Fatalf("unknown scenario %q", s)
 			}

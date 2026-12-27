@@ -22,8 +22,11 @@ A proxy can blame a backend for a fault of the client. A review of the first
 version of this plan found five such cases. These rules come from it:
 
 - Failure of a backend: the dial fails, the connection breaks before the
-  response header, or `response_timeout` ends. An error from the body of the
-  client or a client that goes away is not a failure of the backend.
+  response header, or `response_timeout` ends. Everything else is not: a bad
+  body, a client that goes away, a request that HTTP does not allow, one HTTP/2
+  call that the backend resets. ferry looks at the type of the error (network
+  error, end of file, timeout), so an unknown error is never a failure of the
+  backend.
 - Latency starts when the request is sent completely and ends at the
   response header. A slow upload does not make a backend slow.
 - Slot: a request without a body takes a slot at the pick. A request with a
@@ -47,13 +50,16 @@ a second run does no harm:
 - The connection broke before the response header, and the request is GET,
   HEAD, OPTIONS or TRACE without a body and without `Upgrade`.
 
+A failed dial does not prove that nothing was sent when the request has an
+`Idempotency-Key`: net/http then sends it again on a new connection by itself. So
+ferry does not repeat a POST with this header.
+
 ferry never repeats a POST that was sent, an answer with a status code, or a
 timeout (a slow query that runs three times makes an overload worse). A
 request has at most 3 attempts, each on a different backend.
 
 http.Transport also repeats some requests on the same backend when a reused
-connection breaks: the methods above, and a request without a body that has an
-`Idempotency-Key`. That stays, and the bound below counts only the attempts of
+connection breaks. That stays, and the bound below counts only the attempts of
 ferry.
 
 Budget. Each pool has one counter. A request adds 0.2 tokens up to 100, and
@@ -80,7 +86,9 @@ gRPC. `health_check` is `http` (default), `grpc` (the standard
 
 Reload. A pool lives as long as its name is in the configuration. A reload
 gives it a new list of backends and new settings. A backend with the same URL
-keeps its state, and so does a rate limiter with the same route and rate. The
+keeps its state, and so does a rate limiter with the same route and rate. A pool
+with another protocol, CA or timeout is a new pool: a request that waits in the
+old line must not get a new backend with the old connections. The
 checker of the pool keeps its rhythm, so many reloads cannot starve it. ferry
 builds everything that can fail first, and then changes the pools.
 
@@ -93,9 +101,10 @@ scan that starts at a rotating index.
   with weight exp(-dt / 10 s) (Finagle, Linkerd).
 - The average also decays between samples, at the time of the pick. Without
   this a backend that was slow once never gets traffic again.
-- An error (failure or 5xx) counts as at least twice the present average.
-  Without this the backend that fails fastest looks best.
-- A backend without a sample counts with the mean of the others.
+- An error (failure or 5xx) counts as at least twice the average of the backend
+  and of the pool. Without this the backend that fails fastest looks best.
+- An idle backend without a sample gets the next request. While that one is
+  open, it counts with the mean of the others.
 
 The real pool in virtual time (`TestStrategies`), 4 backends, 1,000 requests per
 second, 60 s:
@@ -184,20 +193,47 @@ prefixes that differ only in the loose form are a configuration error.
 
 Not covered: a backend that decodes a path two times.
 
+## Decision 8: cheaper requests
+
+Each part was measured alone, one physical core, closed loop, median:
+
+| Build | HTTP/1.1 (4 runs) | HTTP/2 with TLS (4 runs) | gRPC over h2c (2 to 4 runs) |
+|---|---|---|---|
+| published | 10,336/s | 7,358 | 7,139 |
+| with decisions 1 to 5, no speed work | 9,883 | 6,808 | 6,419 |
+| + pool for the copy buffers | 13,104 | 8,337 | 7,828 |
+| + GC target of 400 percent | 13,779 | 8,781 | 8,280 |
+| + no write timer for HTTP/2 | same | 9,039 | 8,693 |
+| + build profile (PGO), rejected | 13,880 | 8,805 | 8,380 |
+| published with `GOGC=400` | 13,084 | 8,707 | 9,017 |
+
+The PGO line is the build of the GC line plus the profile, before the change of
+the write timer. The last line is the important one: one environment variable
+gives the published build the same speed, and gRPC is then faster than in the
+new build. The new layer costs 4 to 12 percent (line 2 against line 1), and the speed work
+pays that back with a gain. ferry sets the GC target itself, because an
+operator does not know that a small heap makes the collector run all the time.
+The price is memory: the heap can grow to five times what is in use. The
+variable `GOGC` still wins.
+
+`WriteByteTimeout` of net/http sets a timer for each write of HTTP/2. That was
+5 percent of gRPC on the slow clock. The ping (30 s, answer within 15 s) already ends
+a connection whose client does not read. A test showed this.
+
 ## Baseline
 
 Ryzen 7 4800H, loopback, 64 connections, one physical core (2 threads) for the
-proxy, 2 runs of 5 so far (the full tables follow in bench/results):
+proxy, median of 5 runs (raw lines in `bench/results/20261227-baseline`):
 
 | | published ferry | nginx | HAProxy | Caddy |
 |---|---|---|---|---|
-| HTTP/1.1, most requests per second | 10,300 | 54,900 | 51,200 | 9,500 |
-| HTTP/1.1 at 5,000/s, p50 / p99 | 229 / 1,499 µs | 185 / 374 | 219 / 462 | 290 / 2,510 |
-| HTTP/1.1 at 10,000/s, p99 | 31 ms | 0.5 ms | 0.5 ms | 355 ms |
-| HTTP/2 with TLS, most | 7,400 | 38,500 | 36,600 | 6,200 |
-| gRPC over h2c, most (direct: 23,600) | 7,200 | 14,500 | 20,000 | 5,200 |
+| HTTP/1.1, most requests per second | 10,343 | 54,837 | 51,021 | 9,470 |
+| HTTP/1.1 at 5,000/s, p50 / p99 | 230 / 1,528 µs | 183 / 374 | 215 / 464 | 290 / 2,801 |
+| HTTP/1.1 at 10,000/s, p99 | 21 ms | 0.4 ms | 0.5 ms | 336 ms |
+| HTTP/2 with TLS, most | 7,350 | 38,599 | 36,609 | 6,255 |
+| gRPC over h2c, most | 7,162 | 14,489 | 19,852 | 5,229 |
 
-A direct connection has a p50 of 53 µs, so ferry adds 0.18 ms.
+A direct connection has a p50 of 53 µs, so the published ferry adds 0.18 ms.
 
 ## Targets
 

@@ -45,7 +45,8 @@ failure before the client gets a byte.
 
 ## Not in this change, with the reason
 
-- Own HTTP/1.1 client (branch perf-m4): decision 6 in design.md.
+- Own HTTP/1.1 client (built and measured, not published): decision 6 in
+  design.md.
 - A limit that ferry finds itself (Vegas, gradient, latency target):
   decision 5. Each one refused most of a harmless load in one test.
 - Hedged requests: they add load, and `peak_ewma` gives most of the gain.

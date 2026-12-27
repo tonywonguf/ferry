@@ -16,8 +16,8 @@ With `peak_ewma` ferry SHALL pick the backend with the lowest product of smoothe
 - **THEN** less than 0.1 percent of the requests get a 500
 
 #### Scenario: New backend
-- **WHEN** a backend has no sample
-- **THEN** its latency counts as the mean of the others
+- **WHEN** a backend has no sample and no open request
+- **THEN** it gets the next request, and while that request is open its latency counts as the mean of the others
 
 #### Scenario: Slow upload
 - **WHEN** a client needs 1 s to send its body

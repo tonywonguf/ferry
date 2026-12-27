@@ -11,6 +11,10 @@ ferry SHALL repeat a failed attempt on a backend that the request did not try be
 - **WHEN** the connection breaks after ferry sent a POST
 - **THEN** the client gets 502 and no backend gets the request two times
 
+#### Scenario: POST with an Idempotency-Key
+- **WHEN** such a POST fails, and the last error is a failed dial
+- **THEN** ferry does not send it to another backend
+
 #### Scenario: Backend dies after 103
 - **WHEN** a backend sends 103 Early Hints and closes the connection
 - **THEN** ferry repeats a GET on another backend, and the client does not get an empty 200
@@ -25,9 +29,20 @@ For R requests of a pool ferry SHALL make at most 1.2 R + 100 attempts of its ow
 ### Requirement: Failures of the backend only
 Only a failed dial, a connection that breaks before the response header, and the end of `response_timeout` SHALL count as a failure of the backend.
 
-#### Scenario: Bad body from a client
-- **WHEN** clients send malformed chunked bodies or go away during a request
+#### Scenario: Bad clients
+- **WHEN** clients send malformed requests or bodies, or go away during a request
 - **THEN** no backend is marked down
+
+#### Scenario: One call is reset
+- **WHEN** an HTTP/2 backend resets a call and keeps the connection
+- **THEN** the backend stays up
+
+### Requirement: An open stream ends with its backend
+When a backend dies, ferry SHALL answer 502 to each request that has no response header yet, also when the client still sends its body.
+
+#### Scenario: Client that waits
+- **WHEN** a gRPC client sends one message, waits for the first answer, and the backend dies
+- **THEN** the client gets an error at once
 
 ### Requirement: Failures in traffic mark a backend down
 Five failures in a row SHALL mark a backend down. Good health checks SHALL mark it up. When no backend of a pool is up, ferry SHALL use all of them.
@@ -55,7 +70,7 @@ ferry SHALL give up a dial after `connect_timeout` (default 1 s). After `respons
 - **THEN** it is up while it answers SERVING
 
 ### Requirement: State survives a reload
-The health, latency, slots, line and budget of a pool, and the buckets of a rate limiter, SHALL survive a reload when the backend URL, or the route and its rate, did not change. Reloads SHALL NOT stop the health checks.
+The health, latency, slots, line and budget of a pool, and the buckets of a rate limiter, SHALL survive a reload when the backend URL and the connection settings of the pool, or the route and its rate, did not change. Reloads SHALL NOT stop the health checks.
 
 #### Scenario: Reload during an outage
 - **WHEN** ferry reloads 100 times at 5,000 requests per second while one of two backends is down

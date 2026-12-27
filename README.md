@@ -7,8 +7,8 @@ rates, exports Prometheus metrics, and reloads its config on SIGHUP without
 dropping requests.
 
 The goal of the project is a proxy whose behavior and overhead are measured,
-not claimed. Every number in this file comes from a test or from
-`bench/run.sh`.
+not claimed. Every number in this file comes from a test or from a script in
+`bench/`.
 
 ## Features
 
@@ -71,7 +71,7 @@ not claimed. Every number in this file comes from a test or from
   waits up to 10 seconds for the open requests and WebSockets. The exit code
   is 0 when all of them finished.
 - **One reading of a path**: ferry never changes a path. It answers 400 when a
-  path has a dot segment or a control character, or when a backend could read
+  path has a dot segment or a control character, or when a backend can read
   it as the path of another route: `//admin`, `/x/..%2fadmin`, `/admin;x`,
   `/ADMIN`. So the JWT and rate limit of a route cover each path that the
   backend serves for it. `X-Original-URL` and `X-Rewrite-URL` do not pass,
@@ -142,8 +142,8 @@ that own connections), a limit that ferry finds itself, and hedged requests.
 | Field | Meaning |
 |---|---|
 | `listen` | listen address (required) |
-| `admin_listen` | address for `/metrics`; the page names the backends, so keep it private (default: no metrics page) |
-| `tls` | `cert_file`, `key_file`; `client_ca_file` turns on mTLS |
+| `admin_listen` | address for `/metrics`. The page names the backends, so keep it private (default: no metrics page) |
+| `tls` | `cert_file`, `key_file`. `client_ca_file` turns on mTLS |
 | `h2c` | serve HTTP/2 without TLS next to HTTP/1.1 (not with `tls`) |
 | `trusted_proxies` | IPs or CIDR ranges whose `X-Forwarded-For` is believed (default none) |
 | `health` | `interval` (2s), `timeout` (1s), `path` (`/`), `down_after` (3), `up_after` (2) |
@@ -164,45 +164,39 @@ kill -HUP "$(pidof ferry)"     # reload the config
 ## Test layers
 
 ```sh
-go test -race -count=1 ./...   # all three code layers below
+go test -race -count=1 ./...   # the first three layers below
 ```
 
-1. **Component tests** (`internal/...`, `cmd/ferry`, `bench/...`): table
-   tests for the router, JWT verification, config validation, token bucket,
-   balancer and health checker, X-Forwarded-For resolution, metrics, TLS
-   config, the handler, reload and gRPC streaming on in-process listeners, and
-   the load generator, statistics and report code.
-2. **End-to-end tests** (`e2e/`): `TestMain` builds the real `ferry` binary
-   and a backend binary with `go build`. Each test starts them as subprocesses
-   with a real config file:
-   - `TestProxy200`: 200 through; `/apix` is 404 for prefix `/api`; a spoofed
-     `X-Forwarded-For` is replaced; a trusted proxy's chain is kept; metrics.
-   - `TestJWT401`: missing, non-bearer, malformed, wrong-secret, no-exp and
-     expired tokens get 401 with `WWW-Authenticate`; a valid token gets 200.
-   - `TestRateLimit429`: 429 with `Retry-After: 1` after the burst, 200 after
-     the refill.
-   - `TestFailoverOnKill`: one of two backend processes gets SIGKILL under
-     load. The test reads `ferry_backend_up` to find when the backend is marked
-     down. It asserts that the detection window and the last failure are
-     within `(down_after+1)*interval + timeout + 200ms` (700 ms with the test
-     settings: interval 100 ms, timeout 200 ms, down_after 2), and that no
-     request started after the mark-down fails. Measured: about 100 to 200 ms
-     from kill to mark-down.
-   - `TestMTLS`: no client cert and a cert from another CA are rejected; a
-     cert from the configured CA gets 200 over HTTP/2.
-   - `TestGRPCh2c`: a gRPC-shaped POST over h2c on both sides; the framed
-     body is echoed; `grpc-status` and `grpc-message` trailers arrive.
-   - `TestSIGHUPReloadUnderLoad`: 25 SIGHUPs to the real process while 8
-     workers send requests: zero failed requests (about 40,000 requests per
-     run), and both configs served traffic.
-   - `TestSIGHUPInvalidConfigKeepsServing`: truncated JSON, an unknown pool and
-     a missing secret are rejected on SIGHUP; the old config keeps serving.
-3. **Mutation testing**: see [docs/mutation.md](docs/mutation.md).
+1. **Component tests** (`internal/...`, `cmd/ferry`, `bench/...`): tables for
+   the router, the path rule, JWT, configuration, token bucket, choice of a
+   backend, retry rule, budget, metrics and TLS. `FuzzMatch` makes sure that no
+   path gets around a protected route.
+2. **Tests in virtual time** (`internal/balance`, `internal/upstream`, with
+   `testing/synctest`): the
+   real pool with slow, failing and overloaded backends. One minute of traffic
+   takes less than one second, and no other program can disturb the result.
+3. **End-to-end tests** (`e2e/`): they build the real `ferry` binary, start it
+   with real backends as processes, and send real traffic:
 
-The e2e failover test found a real bug in milestone 2: round robin advanced
-the shared counter on every scan step, so under concurrency a pick could skip
-the only healthy backend and answer 502 "no healthy backend". It is fixed and
-covered by `TestPickConcurrentFindsHealthy`.
+   | Test | What it proves |
+   |---|---|
+   | `TestKillLosesNoGET` | 1 of 3 backends gets SIGKILL under load. No GET fails |
+   | `TestPOSTIsSentOnce` | each POST gets to one backend, one time |
+   | `TestNoRetryStorm` | all backends break. The attempts stay within the budget |
+   | `TestSIGHUPReloadUnderLoad` | 25 reloads under load. No request fails |
+   | `TestReloadKeepsHealth` | a reload does not forget that a backend is down |
+   | `TestBadClientsMarkNothingDown` | faults of clients do not mark a backend down |
+   | `TestDeadBackendEndsAnOpenStream` | a gRPC client gets an error when the backend of its stream dies |
+   | `TestPeakEWMA` | a slow backend gets little traffic |
+   | `TestOverloadIsRefusedEarly` | an overload gets 503 fast, and the rest stays fast |
+   | `TestSlowUploadsHoldNoSlot` | slow clients cannot use the slots |
+   | `TestSIGTERM...` | open requests and WebSockets end before the exit |
+   | `TestOnePath`, `TestJWT401`, `TestMTLS` | router, JWT, rate limit and backend see the same path. Bad tokens and certificates do not pass |
+   | `TestEarlyHints`, `TestQueryIsUntouched`, `TestEncodingIsUntouched` | ferry changes nothing that it must not change |
+
+4. **Mutation testing**: a tool plants faults in the code, and the tests must
+   find them. The score and each fault that the tests did not find are in
+   [docs/mutation.md](docs/mutation.md).
 
 ## Benchmark
 
@@ -282,20 +276,27 @@ requests.
 What ferry does not do:
 
 - A POST that was sent on a connection that breaks gets a 502. ferry cannot
-  know if the backend did the work.
-- Hedged requests and a retry after a 503 of the backend are not there.
+  know if the backend did the work. "No request is lost" is true for GET, HEAD,
+  OPTIONS and TRACE without a body only.
+- It does not repeat an answer with a status code, for example a 503 of a
+  backend. It does not send hedged requests.
 - `max_inflight` is a number that the operator must know. Without it an overload
   goes to the backends.
 - `peak_ewma` sees HTTP status codes, not gRPC errors in trailers. It is no
   help when cheap and expensive requests share a pool.
+- If a header of a client makes an h2c backend close its connection, that counts
+  as a failure of the backend. Five in a row mark it down until the health check
+  passes. If no backend is up, ferry uses all of them.
 - A backend that decodes a path two times can still read another path.
-- JWT: HS256 only (no RS256 or ES256, no JWKS), no `aud` or `iss` checks.
-- Rate limits are per process; there is no shared store across instances.
+- JWT: HS256 only. There is no RS256, ES256 or JWKS, and no `aud` or `iss` rule.
+- Each process counts its own rate limits, slots and retry budget. Two ferry
+  processes allow two times the limit.
 - `X-Forwarded-Host` and `X-Forwarded-Proto` always describe the request that
-  ferry received; only `X-Forwarded-For` uses `trusted_proxies`. No
-  `Forwarded` (RFC 7239) header.
-- A reload cannot change `listen`, `admin_listen` or `h2c`, or turn TLS or mTLS on or off;
-  that needs a restart.
-- No request or response body limits, no per-route timeouts, no access log.
-- The benchmark ran on one laptop-class machine over loopback. It says nothing
-  about production network paths.
+  ferry received. Only `X-Forwarded-For` uses `trusted_proxies`. There is no
+  `Forwarded` header (RFC 7239).
+- A reload cannot change `listen`, `admin_listen` or `h2c`, and it cannot turn
+  TLS or mTLS on or off. That needs a restart.
+- There is no limit for the size of a body, no timeout for one route, and no
+  access log.
+- The benchmark ran on one laptop over loopback. It says nothing about real
+  networks, and more cores were not tested.
