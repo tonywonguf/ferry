@@ -186,6 +186,7 @@ func newProxy(tr http.RoundTripper, flush time.Duration, trusted []netip.Prefix)
 	return &httputil.ReverseProxy{
 		Transport:     tr,
 		FlushInterval: flush,
+		BufferPool:    &buffers,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			// The library cuts the parts of a query that it cannot parse. ferry
 			// does not use the query, so the backend gets what the client wrote.
