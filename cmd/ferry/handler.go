@@ -7,13 +7,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,22 +26,22 @@ import (
 	"github.com/tonywonguf/ferry/internal/ratelimit"
 	"github.com/tonywonguf/ferry/internal/router"
 	"github.com/tonywonguf/ferry/internal/tlsconf"
+	"github.com/tonywonguf/ferry/internal/upstream"
 	"github.com/tonywonguf/ferry/internal/xff"
 )
 
 const jwtLeeway = 5 * time.Second
 
-// proxyPair holds the proxy for ordinary requests and the unbuffered one for gRPC.
-type proxyPair struct {
-	plain, grpc *httputil.ReverseProxy
-}
-
+// poolState is a pool with its proxies. The pool itself lives as long as its
+// name is in the configuration, so its state survives a reload.
 type poolState struct {
-	pool      *balance.Pool
-	proxies   map[*balance.Backend]proxyPair
-	transport *http.Transport
-	probe     *http.Client
-	check     string // kind of health check
+	pool     *balance.Pool
+	settings balance.Settings
+	base     *http.Transport
+	baseKey  string // the settings that base was built from
+	proxy    *httputil.ReverseProxy
+	grpc     *httputil.ReverseProxy // does not buffer
+	stop     context.CancelFunc     // ends the health checks
 }
 
 type routeState struct {
@@ -49,12 +50,10 @@ type routeState struct {
 	limiter *ratelimit.Limiter
 }
 
-// Server is the ferry request handler.
+// Server is the ferry request handler for one configuration.
 type Server struct {
-	Pools   map[string]*balance.Pool
 	Metrics *metrics.Registry
 
-	health  config.Health
 	trusted []netip.Prefix
 	pools   map[string]*poolState
 	router  *router.Router
@@ -62,101 +61,133 @@ type Server struct {
 	now     func() time.Time
 }
 
-// StartHealth starts the active health checkers of every pool. They stop when
-// ctx ends.
-func (s *Server) StartHealth(ctx context.Context) {
-	hc := s.health
-	for name, ps := range s.pools {
-		ck := balance.NewChecker(ps.pool, balance.NewProbe(ps.check, ps.probe, hc.Path), hc.DownAfter, hc.UpAfter, time.Duration(hc.Timeout))
-		ck.OnChange = func(b *balance.Backend, healthy bool, err error) {
-			if healthy {
-				log.Printf("health: pool %s backend %s is up", name, b.URL)
-			} else {
-				log.Printf("health: pool %s backend %s is down: %v", name, b.URL, err)
-			}
-		}
-		go func() {
-			t := time.NewTicker(time.Duration(hc.Interval))
-			defer t.Stop()
-			ck.Run(ctx, t.C)
-		}()
-	}
-}
-
-// CloseIdle closes idle backend connections. Call it after the server is replaced.
-func (s *Server) CloseIdle() {
-	for _, ps := range s.pools {
-		ps.transport.CloseIdleConnections()
-	}
-}
-
-// NewServer wires a Server from cfg. now is the clock (nil means time.Now).
-func NewServer(cfg *config.Config, now func() time.Time) (*Server, error) {
+// NewServer builds a Server from cfg. It takes the pools, the connections and
+// the rate limiters that did not change from old, which can be nil. It does not
+// change old: that happens in Start. now is the clock (nil means time.Now).
+func NewServer(cfg *config.Config, now func() time.Time, old *Server) (*Server, error) {
 	if now == nil {
 		now = time.Now
+	}
+	if old == nil {
+		old = &Server{Metrics: metrics.New()}
 	}
 	rt, err := router.New(cfg.Routes)
 	if err != nil {
 		return nil, err
 	}
 	s := &Server{
-		Pools:   map[string]*balance.Pool{},
-		Metrics: metrics.New(),
-		health:  cfg.Health,
+		Metrics: old.Metrics,
 		trusted: cfg.Trusted,
+		pools:   map[string]*poolState{},
 		router:  rt,
 		routes:  map[string]*routeState{},
 		now:     now,
 	}
-	pools := map[string]*poolState{}
-	s.pools = pools
 	for name, pc := range cfg.Pools {
-		tr, err := newTransport(pc)
+		ps, err := newPoolState(name, pc, cfg, old.pools[name])
 		if err != nil {
 			return nil, fmt.Errorf("pool %q: %v", name, err)
 		}
-		ps := &poolState{
-			proxies:   map[*balance.Backend]proxyPair{},
-			transport: tr,
-			check:     pc.HealthCheck,
-			probe:     &http.Client{Transport: tr, Timeout: time.Duration(cfg.Health.Timeout)},
-		}
-		var bs []*balance.Backend
-		for _, raw := range pc.Backends {
-			u, err := url.Parse(raw)
-			if err != nil {
-				return nil, err
-			}
-			b := balance.NewBackend(u)
-			bs = append(bs, b)
-			ps.proxies[b] = proxyPair{plain: newProxy(u, tr, 0, cfg.Trusted), grpc: newProxy(u, tr, -1, cfg.Trusted)}
-		}
-		ps.pool = balance.NewPool(pc.Strategy, bs)
-		pools[name] = ps
-		s.Pools[name] = ps.pool
+		s.pools[name] = ps
 	}
 	for _, r := range cfg.Routes {
-		rs := &routeState{route: r, pool: pools[r.Pool]}
+		rs := &routeState{route: r, pool: s.pools[r.Pool]}
 		if r.RateLimit != nil {
-			rs.limiter = ratelimit.New(r.RateLimit.Rate, r.RateLimit.Burst, now)
+			if was := old.routes[r.Name]; was != nil && was.limiter != nil && *was.route.RateLimit == *r.RateLimit {
+				rs.limiter = was.limiter
+			} else {
+				rs.limiter = ratelimit.New(r.RateLimit.Rate, r.RateLimit.Burst, now)
+			}
 		}
 		s.routes[r.Name] = rs
 	}
 	return s, nil
 }
 
-// newProxy builds a reverse proxy to target. X-Forwarded-For: the incoming
+func newPoolState(name string, pc config.Pool, cfg *config.Config, old *poolState) (*poolState, error) {
+	ps := &poolState{}
+	key, err := transportKey(pc)
+	if err != nil {
+		return nil, err
+	}
+	if old != nil && old.baseKey == key {
+		ps.base, ps.baseKey = old.base, key
+	} else if ps.base, err = newTransport(pc); err != nil {
+		return nil, err
+	} else {
+		ps.baseKey = key
+	}
+	hc := cfg.Health
+	ps.settings = balance.Settings{
+		Strategy: pc.Strategy,
+		Check: balance.Check{
+			Probe:     balance.NewProbe(pc.HealthCheck, &http.Client{Transport: ps.base}, hc.Path),
+			Interval:  time.Duration(hc.Interval),
+			Timeout:   time.Duration(hc.Timeout),
+			DownAfter: hc.DownAfter,
+			UpAfter:   hc.UpAfter,
+		},
+	}
+	for _, raw := range pc.Backends {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return nil, err
+		}
+		ps.settings.Backends = append(ps.settings.Backends, u)
+	}
+	if old != nil {
+		ps.pool, ps.stop = old.pool, old.stop
+	} else {
+		ps.pool = balance.NewPool(ps.settings)
+		ps.pool.OnChange = func(b *balance.Backend, up bool, err error) {
+			if up {
+				log.Printf("health: pool %s backend %s is up", name, b.URL)
+			} else {
+				log.Printf("health: pool %s backend %s is down: %v", name, b.URL, err)
+			}
+		}
+	}
+	tr := &upstream.Transport{Pool: ps.pool, Base: ps.base}
+	ps.proxy, ps.grpc = newProxy(tr, 0, cfg.Trusted), newProxy(tr, -1, cfg.Trusted)
+	return ps, nil
+}
+
+// Start gives the pools the new settings, starts the health checks of new
+// pools, and ends what only old used. Nothing in it can fail.
+func (s *Server) Start(ctx context.Context, old *Server) {
+	for name, ps := range s.pools {
+		if old == nil || old.pools[name] == nil {
+			var cctx context.Context
+			cctx, ps.stop = context.WithCancel(ctx)
+			go ps.pool.RunChecks(cctx)
+		} else {
+			ps.pool.Update(ps.settings)
+		}
+	}
+	if old == nil {
+		return
+	}
+	for name, was := range old.pools {
+		ps := s.pools[name]
+		if ps == nil {
+			was.stop()
+		}
+		if ps == nil || ps.base != was.base {
+			was.base.CloseIdleConnections()
+		}
+	}
+}
+
+// newProxy builds a reverse proxy over tr. X-Forwarded-For: the incoming
 // header is kept only when the direct peer is in trusted; then the peer
 // address is appended. For other peers the header is replaced by the peer
 // address. X-Forwarded-Host and X-Forwarded-Proto always describe the request
 // that ferry received.
-func newProxy(target *url.URL, tr http.RoundTripper, flush time.Duration, trusted []netip.Prefix) *httputil.ReverseProxy {
+func newProxy(tr http.RoundTripper, flush time.Duration, trusted []netip.Prefix) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		Transport:     tr,
 		FlushInterval: flush,
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(target)
-			pr.Out.Host = pr.In.Host
 			if up := pr.Out.Header.Get("Upgrade"); up != "" && !strings.EqualFold(up, "websocket") {
 				pr.Out.Header.Del("Upgrade")
 				pr.Out.Header.Del("Connection")
@@ -169,12 +200,26 @@ func newProxy(target *url.URL, tr http.RoundTripper, flush time.Duration, truste
 			}
 			pr.SetXForwarded()
 		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			if sw, ok := w.(*statusWriter); ok && sw.wrote {
-				return
-			}
-			http.Error(w, "bad gateway", http.StatusBadGateway)
-		},
+		ErrorHandler: proxyError,
+	}
+}
+
+// statusClientGone is the code in the metrics for a client that left before
+// the answer. nginx uses the same number.
+const statusClientGone = 499
+
+func proxyError(w http.ResponseWriter, r *http.Request, err error) {
+	sw := w.(*statusWriter)
+	switch {
+	case sw.wrote:
+	case r.Context().Err() != nil:
+		sw.status, sw.wrote = statusClientGone, true
+	case err == upstream.ErrClient:
+		http.Error(w, "bad request body", http.StatusBadRequest)
+	case upstream.IsTimeout(err):
+		http.Error(w, "the backend did not answer in time", http.StatusGatewayTimeout)
+	default:
+		http.Error(w, "bad gateway", http.StatusBadGateway)
 	}
 }
 
@@ -213,7 +258,7 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // ServeMetrics writes the metrics page of the admin listener.
 func (s *Server) ServeMetrics(w http.ResponseWriter, r *http.Request) {
 	s.Metrics.ServeHTTP(w, r)
-	s.writeBackendUp(w)
+	s.writePools(w)
 }
 
 // ServeHTTP implements http.Handler.
@@ -272,41 +317,38 @@ func (s *Server) serve(w *statusWriter, r *http.Request, rs *routeState) {
 			return
 		}
 	}
-	b, release, ok := rs.pool.pool.Pick()
-	if !ok {
-		http.Error(w, "no healthy backend", http.StatusBadGateway)
-		return
-	}
-	defer release()
-	pp := rs.pool.proxies[b]
+	r, call := upstream.WithCall(r)
+	defer call.End()
 	if isGRPC(r) {
-		pp.grpc.ServeHTTP(w, r)
+		rs.pool.grpc.ServeHTTP(w, r)
 		return
 	}
-	pp.plain.ServeHTTP(w, r)
+	rs.pool.proxy.ServeHTTP(w, r)
 }
 
-// writeBackendUp renders the health state of every backend as the gauge
-// ferry_backend_up (1 healthy, 0 marked down by the health checker).
-func (s *Server) writeBackendUp(w io.Writer) {
-	names := make([]string, 0, len(s.pools))
-	for n := range s.pools {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	var b strings.Builder
-	b.WriteString("# HELP ferry_backend_up Backend health: 1 healthy, 0 marked down.\n")
-	b.WriteString("# TYPE ferry_backend_up gauge\n")
-	for _, n := range names {
-		for _, be := range s.pools[n].pool.Backends() {
-			up := 0
-			if be.Healthy() {
-				up = 1
+// writePools writes the state of the pools for the metrics page.
+func (s *Server) writePools(w io.Writer) {
+	var up, open, repeated, denied strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(s.pools)) {
+		backends, stats := s.pools[name].pool.Status()
+		for _, b := range backends {
+			n := 0
+			if b.Up {
+				n = 1
 			}
-			fmt.Fprintf(&b, "ferry_backend_up{pool=%q,backend=%q} %d\n", n, be.URL.String(), up)
+			fmt.Fprintf(&up, "ferry_backend_up{pool=%q,backend=%q} %d\n", name, b.URL, n)
+			fmt.Fprintf(&open, "ferry_backend_open_requests{pool=%q,backend=%q} %d\n", name, b.URL, b.Open)
 		}
+		fmt.Fprintf(&repeated, "ferry_retries_total{pool=%q} %d\n", name, stats.Repeated)
+		fmt.Fprintf(&denied, "ferry_retries_denied_total{pool=%q} %d\n", name, stats.NoBudget)
 	}
-	io.WriteString(w, b.String())
+	page := func(name, kind, help string, lines *strings.Builder) {
+		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n%s", name, help, name, kind, lines)
+	}
+	page("ferry_backend_up", "gauge", "Backend health: 1 up, 0 marked down.", &up)
+	page("ferry_backend_open_requests", "gauge", "Requests that use the backend.", &open)
+	page("ferry_retries_total", "counter", "Failed attempts that ferry repeated on another backend.", &repeated)
+	page("ferry_retries_denied_total", "counter", "Failed attempts that ferry did not repeat, because the budget was empty.", &denied)
 }
 
 func bearer(r *http.Request) (string, bool) {

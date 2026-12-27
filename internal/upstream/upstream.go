@@ -1,0 +1,160 @@
+// Package upstream sends a request to a pool. It is the only place that sees a
+// failed attempt before the client gets a byte, so it is the place that can
+// try another backend.
+package upstream
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"sync/atomic"
+
+	"github.com/tonywonguf/ferry/internal/balance"
+)
+
+// maxAttempts is the largest number of backends that see one request.
+const maxAttempts = 3
+
+var (
+	// ErrNoBackend means that the pool is empty.
+	ErrNoBackend = errors.New("no backend")
+	// ErrClient means that the client broke off its own request.
+	ErrClient = errors.New("the client did not finish the request")
+)
+
+// Call is one request of a client. It holds the backend that the request uses,
+// so that the backend counts as busy until the handler ends.
+type Call struct {
+	pool    *balance.Pool
+	backend *balance.Backend
+}
+
+type callKey struct{}
+
+// WithCall returns a request that carries a new Call. The handler must call End.
+func WithCall(r *http.Request) (*http.Request, *Call) {
+	c := &Call{}
+	return r.WithContext(context.WithValue(r.Context(), callKey{}, c)), c
+}
+
+func (c *Call) use(p *balance.Pool, b *balance.Backend) {
+	c.End()
+	c.pool, c.backend = p, b
+}
+
+// End gives the backend free.
+func (c *Call) End() {
+	if c.backend != nil {
+		c.pool.Release(c.backend)
+		c.backend = nil
+	}
+}
+
+// Transport is the http.RoundTripper of a pool.
+type Transport struct {
+	Pool *balance.Pool
+	Base http.RoundTripper
+}
+
+// RoundTrip sends the request to a backend of the pool. When an attempt fails
+// and it is safe, it tries another backend.
+func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	call := req.Context().Value(callKey{}).(*Call)
+	var body *clientBody
+	if req.Body != nil && req.Body != http.NoBody {
+		body = &clientBody{ReadCloser: req.Body}
+	}
+	b := t.Pool.Pick()
+	if b == nil {
+		return nil, ErrNoBackend
+	}
+	var tried []*balance.Backend
+	for {
+		call.use(t.Pool, b)
+		resp, err := t.Base.RoundTrip(attempt(req, b, body))
+		if err == nil {
+			t.Pool.Answered(b)
+			return resp, nil
+		}
+		// The first two are not the fault of the backend.
+		if req.Context().Err() != nil {
+			return nil, err
+		}
+		if body != nil && body.broken.Load() {
+			return nil, ErrClient
+		}
+		t.Pool.Failed(b, err)
+		tried = append(tried, b)
+		if len(tried) == maxAttempts || !repeatable(req, body, err) {
+			return nil, err
+		}
+		if b = t.Pool.Retry(tried); b == nil {
+			return nil, err
+		}
+	}
+}
+
+// attempt returns a copy of req for one backend.
+func attempt(req *http.Request, b *balance.Backend, body *clientBody) *http.Request {
+	out := *req
+	u := *req.URL
+	out.URL = &u
+	(&httputil.ProxyRequest{Out: &out}).SetURL(b.URL)
+	out.Host = req.Host
+	if body != nil {
+		out.Body = body
+	}
+	return &out
+}
+
+// repeatable reports whether another backend may get the request after err.
+// Either the failed backend got nothing, or it does no harm when two backends
+// do the work. A timeout is not repeated: the backend may still be busy with the
+// request, and more work does not help a slow pool.
+func repeatable(req *http.Request, body *clientBody, err error) bool {
+	if dialFailed(err) {
+		return body == nil || !body.read.Load()
+	}
+	if IsTimeout(err) || body != nil || req.Header.Get("Upgrade") != "" {
+		return false
+	}
+	switch req.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	}
+	return false
+}
+
+func dialFailed(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
+}
+
+// IsTimeout reports whether err is a timeout.
+func IsTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// clientBody is the request body on its way to a backend. http.Transport closes
+// the body when an attempt fails, but the next attempt still needs it. So Close
+// does nothing, and the reverse proxy closes the real body at the end.
+type clientBody struct {
+	io.ReadCloser
+	read   atomic.Bool // a backend may have got a part of the body
+	broken atomic.Bool // the client sent a bad body or went away
+}
+
+func (b *clientBody) Read(p []byte) (int, error) {
+	b.read.Store(true)
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		b.broken.Store(true)
+	}
+	return n, err
+}
+
+func (b *clientBody) Close() error { return nil }

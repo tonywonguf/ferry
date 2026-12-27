@@ -21,6 +21,18 @@ not claimed. Every number in this file comes from a test or from
   TCP connection (`health_check`), per backend at an interval. A backend
   is marked down after `down_after` failures and up after `up_after`
   successes. State changes are logged and exported as `ferry_backend_up`.
+- **Safe retries**: when a connection to a backend fails, ferry sends the
+  request to another backend, at most 3 in total. It does so for any method
+  when nothing was sent, and for GET, HEAD, OPTIONS and TRACE without a body
+  when no response header arrived. It never repeats a POST that was sent, an
+  answer with a status code, or a timeout. A budget keeps the repeats of a
+  pool under 20 percent of its requests plus 100, so a broken pool cannot
+  cause a retry storm.
+- **Failures in the traffic** mark a backend down after 5 in a row, before the
+  health check sees the problem. Only good health checks mark it up again. If
+  no backend is up, ferry uses all of them. Errors of the client do not count.
+- **Timeouts**: `connect_timeout` for a new connection and `response_timeout`
+  from the end of the request to the response header (504).
 - **JWT auth (HS256)**: `Authorization: Bearer <token>`. The alg must be
   `HS256`, the signature check is constant time, `exp` and `nbf` have 5 s
   leeway. `exp` is required by default (`require_exp`, default `true`).
@@ -42,9 +54,10 @@ not claimed. Every number in this file comes from a test or from
   A limiter keeps at most 200,000 buckets.
 - **Transparent answers**: 1xx answers pass, ferry never adds or removes a
   compression, and only `Upgrade: websocket` opens a tunnel.
-- **Hot reload**: SIGHUP re-reads the file. A valid file swaps the routing
-  state atomically. Requests in flight finish on the old state. An invalid
-  file is logged and the old config keeps serving.
+- **Hot reload**: SIGHUP re-reads the file. A valid file swaps the routes
+  atomically. Health, connections and rate-limit buckets stay when their
+  settings did not change. An invalid file is logged and the old config keeps
+  serving.
 - **Clean stop**: after SIGTERM or SIGINT ferry takes no new connection and
   waits up to 10 seconds for the open requests and WebSockets. The exit code
   is 0 when all of them finished.
@@ -86,7 +99,7 @@ not claimed. Every number in this file comes from a test or from
 | `h2c` | serve HTTP/2 without TLS next to HTTP/1.1 (not with `tls`) |
 | `trusted_proxies` | IPs or CIDR ranges whose `X-Forwarded-For` is believed (default none) |
 | `health` | `interval` (2s), `timeout` (1s), `path` (`/`), `down_after` (3), `up_after` (2) |
-| `pools.<name>` | `backends` (http or https URLs), `strategy` (`round_robin`, `least_requests`), `protocol` (`http1`, `h2c`, `h2`), `health_check` (`http`, `grpc` for `grpc.health.v1`, `tcp`), `tls_ca_file`, `tls_server_name` |
+| `pools.<name>` | `backends` (http or https URLs), `strategy` (`round_robin`, `least_requests`), `protocol` (`http1`, `h2c`, `h2`), `health_check` (`http`, `grpc` for `grpc.health.v1`, `tcp`), `connect_timeout` (1s), `response_timeout` (30s for `http1`, none for `h2c` and `h2`), `tls_ca_file`, `tls_server_name` |
 | `routes[]` | `name`, `host` (empty = any), `path_prefix` (`/v1` and `/v1/` are the same), `pool`, `rate_limit` (`rate` per second, `burst`), `auth` (`type` `none` or `jwt`, `secret_env`, `require_exp`) |
 
 The JWT secret is read from the environment variable named in `secret_env`,
@@ -220,12 +233,11 @@ requests.
 
 What ferry does not do:
 
-- No retries. A request that reaches a backend in the window before the
-  health checker marks it down fails with 502 (see the failover test).
-- No passive health checks or outlier detection; only active probes.
+- A POST that was sent on a connection that breaks gets a 502. ferry cannot
+  know if the backend did the work.
+- Hedged requests and a retry after a 503 of the backend are not there.
 - JWT: HS256 only (no RS256 or ES256, no JWKS), no `aud` or `iss` checks.
 - Rate limits are per process; there is no shared store across instances.
-  Buckets and health state start fresh after a reload.
 - `X-Forwarded-Host` and `X-Forwarded-Proto` always describe the request that
   ferry received; only `X-Forwarded-For` uses `trusted_proxies`. No
   `Forwarded` (RFC 7239) header.

@@ -98,6 +98,12 @@ type Pool struct {
 	Protocol string `json:"protocol"`
 	// HealthCheck is "http" (default), "grpc" (needs protocol h2c or h2) or "tcp".
 	HealthCheck string `json:"health_check"`
+	// ConnectTimeout is the time for a new connection to a backend (default 1s).
+	ConnectTimeout Duration `json:"connect_timeout"`
+	// ResponseTimeout is the time from the end of the request to the response
+	// header (default 30s for http1). For h2c and h2 the default is no limit,
+	// because a gRPC stream can send its header late.
+	ResponseTimeout Duration `json:"response_timeout"`
 	// TLSCAFile verifies https backends; empty means the system roots.
 	TLSCAFile string `json:"tls_ca_file"`
 	// TLSServerName overrides the name used to verify https backends.
@@ -256,6 +262,16 @@ func (c *Config) validate(getenv func(string) string) error {
 		default:
 			return fmt.Errorf("pool %q: unknown health_check %q", name, p.HealthCheck)
 		}
+		if p.ConnectTimeout < 0 || p.ResponseTimeout < 0 {
+			return fmt.Errorf("pool %q: connect_timeout and response_timeout must be positive", name)
+		}
+		if p.ConnectTimeout == 0 {
+			p.ConnectTimeout = Duration(time.Second)
+		}
+		if p.ResponseTimeout == 0 && p.Protocol == ProtoHTTP1 {
+			p.ResponseTimeout = Duration(30 * time.Second)
+		}
+		c.Pools[name] = p
 		if len(p.Backends) == 0 {
 			return fmt.Errorf("pool %q: no backends", name)
 		}

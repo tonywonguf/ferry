@@ -10,25 +10,23 @@ import (
 	"sync/atomic"
 
 	"github.com/tonywonguf/ferry/internal/config"
-	"github.com/tonywonguf/ferry/internal/metrics"
 	"github.com/tonywonguf/ferry/internal/tlsconf"
 )
 
 type generation struct {
-	cfg    *config.Config
-	srv    *Server
-	cancel context.CancelFunc
+	cfg *config.Config
+	srv *Server
 }
 
 // Reloader serves requests with the current Server and swaps it atomically.
-// A request that already loaded the old Server finishes on the old config.
-// New requests use the new one. Listener address, TLS on or off, client-CA
-// on or off and h2c need a restart. Route, pool, limit and auth changes
-// apply, and so do new certificate and CA file contents.
+// A request that already loaded the old Server keeps its route. Pools, with
+// the health of their backends, rate limiters and connections to the backends
+// survive a reload when their settings did not change. Listener addresses, TLS
+// on or off, client-CA on or off and h2c need a restart. Route, pool, limit
+// and auth changes apply, and so do new certificate and CA file contents.
 type Reloader struct {
-	load    func() (*config.Config, error)
-	metrics *metrics.Registry
-	parent  context.Context
+	load   func() (*config.Config, error)
+	parent context.Context
 
 	mu  sync.Mutex // serializes reloads
 	cur atomic.Pointer[generation]
@@ -43,38 +41,29 @@ func NewReloader(ctx context.Context, load func() (*config.Config, error)) (*Rel
 	if err != nil {
 		return nil, err
 	}
-	r := &Reloader{load: load, metrics: metrics.New(), parent: ctx}
-	if _, err := r.install(cfg); err != nil {
+	r := &Reloader{load: load, parent: ctx}
+	if err := r.install(cfg, nil); err != nil {
 		return nil, err
 	}
 	return r, nil
 }
 
-// install builds a generation from cfg and swaps it in. It returns the config
-// that was active before (nil on first use).
-func (r *Reloader) install(cfg *config.Config) (*config.Config, error) {
-	srv, err := NewServer(cfg, nil)
+// install builds everything that can fail, and then swaps cfg in.
+func (r *Reloader) install(cfg *config.Config, old *Server) error {
+	srv, err := NewServer(cfg, nil, old)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	srv.Metrics = r.metrics
 	if cfg.TLS != nil {
 		tc, err := tlsconf.Server(cfg.TLS)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		r.tls.Store(tc)
 	}
-	ctx, cancel := context.WithCancel(r.parent)
-	srv.StartHealth(ctx)
-	g := &generation{cfg: cfg, srv: srv, cancel: cancel}
-	old := r.cur.Swap(g)
-	if old == nil {
-		return nil, nil
-	}
-	old.cancel()
-	old.srv.CloseIdle()
-	return old.cfg, nil
+	srv.Start(r.parent, old)
+	r.cur.Store(&generation{cfg: cfg, srv: srv})
+	return nil
 }
 
 // Reload loads the config again. On any error the old config stays active.
@@ -85,19 +74,19 @@ func (r *Reloader) Reload() error {
 	if err != nil {
 		return err
 	}
-	cur := r.cur.Load().cfg
+	gen := r.cur.Load()
+	cur := gen.cfg
 	if (cfg.TLS == nil) != (cur.TLS == nil) {
 		return errors.New("reload: enabling or disabling tls needs a restart")
 	}
 	if cfg.TLS != nil && (cfg.TLS.ClientCAFile == "") != (cur.TLS.ClientCAFile == "") {
 		return errors.New("reload: enabling or disabling mTLS needs a restart")
 	}
-	old, err := r.install(cfg)
-	if err != nil {
+	if err := r.install(cfg, gen.srv); err != nil {
 		return err
 	}
-	if old != nil && (old.Listen != cfg.Listen || old.AdminListen != cfg.AdminListen || old.H2C != cfg.H2C) {
-		log.Printf("reload: listen, admin_listen and h2c changes need a restart; still serving on %s", old.Listen)
+	if cur.Listen != cfg.Listen || cur.AdminListen != cfg.AdminListen || cur.H2C != cfg.H2C {
+		log.Printf("reload: listen, admin_listen and h2c changes need a restart; still serving on %s", cur.Listen)
 	}
 	return nil
 }
