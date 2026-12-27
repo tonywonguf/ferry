@@ -125,11 +125,13 @@ func TestPOSTIsSentOnce(t *testing.T) {
 		t.Errorf("codes %v, want 10 of 502 and 50 of 200", codes)
 	}
 	for _, br := range []*breaker{x, y} {
+		br.mu.Lock()
 		for id, n := range br.seen {
 			if n != 1 {
 				t.Errorf("the backend got POST %s %d times", id, n)
 			}
 		}
+		br.mu.Unlock()
 	}
 
 	// GET, with both broken backends up again.
