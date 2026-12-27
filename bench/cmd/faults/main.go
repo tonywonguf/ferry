@@ -56,6 +56,7 @@ var (
 	strategy   = flag.String("strategy", "least_requests", "strategy of the pool")
 	extra      = flag.String("pool", "", "more pool settings of ferry as JSON members")
 	limit      = flag.Int("limit", 0, "requests at a time for each backend, for haproxy and nginx (0 = no limit)")
+	queue      = flag.Duration("queue", 100*time.Millisecond, "haproxy: how long a request can wait in the line")
 	runs       = flag.Int("runs", 1, "runs per scenario")
 	first      = flag.Int("first", 1, "number of the first run")
 	proxyCPUs  = flag.String("proxy-cpus", "", "taskset list for the proxy")
@@ -146,8 +147,8 @@ func ferryConfig(backends []string) string {
 // The reference proxies get the features that match ferry: least connections,
 // a limit for each backend, a retry on another backend for requests that are
 // safe to repeat, health checks every 2 s (HAProxy; the free nginx has no
-// active checks and marks a backend down by its errors), and a line of at most
-// 100 ms (HAProxy; the free nginx has no line).
+// active checks and marks a backend down by its errors), and a line (HAProxy,
+// -queue; the free nginx has no line).
 func haproxyConfig(port string, backends []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `global
@@ -159,7 +160,7 @@ defaults
   timeout connect 1s
   timeout client 60s
   timeout server 30s
-  timeout queue 100ms
+  timeout queue %dms
 frontend f
   bind 127.0.0.1:%s
   default_backend b
@@ -171,7 +172,7 @@ backend b
   retry-on conn-failure empty-response
   http-request disable-l7-retry if METH_POST
   default-server check inter 2s fall 3 rise 2 observe layer4 error-limit 5 on-error mark-down
-`, port)
+`, queue.Milliseconds(), port)
 	for i, a := range backends {
 		fmt.Fprintf(&b, "  server s%d %s", i, a)
 		if *limit > 0 {

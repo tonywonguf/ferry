@@ -30,6 +30,9 @@ for r in $ROUNDS; do
 	faults new "$BIN/ferry-new" $all,reload -strategy peak_ewma -pool '"max_inflight":24'
 	faults "new, no limit" "$BIN/ferry-new" $all # least_requests, as old
 	faults haproxy haproxy $all -limit 24
+	# With a line of 100 ms each answer of HAProxy in an overload is a little late
+	# for our limit of 100 ms. This is HAProxy with a better value.
+	faults "haproxy, 20 ms line" haproxy overload -limit 24 -queue 20ms
 	faults nginx nginx $all -limit 24
 done
 echo "all rounds done"
