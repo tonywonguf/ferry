@@ -40,6 +40,7 @@ type poolState struct {
 	proxies   map[*balance.Backend]proxyPair
 	transport *http.Transport
 	probe     *http.Client
+	check     string // kind of health check
 }
 
 type routeState struct {
@@ -66,7 +67,7 @@ type Server struct {
 func (s *Server) StartHealth(ctx context.Context) {
 	hc := s.health
 	for name, ps := range s.pools {
-		ck := balance.NewChecker(ps.pool, balance.HTTPProbe(ps.probe, hc.Path), hc.DownAfter, hc.UpAfter, time.Duration(hc.Timeout))
+		ck := balance.NewChecker(ps.pool, balance.NewProbe(ps.check, ps.probe, hc.Path), hc.DownAfter, hc.UpAfter, time.Duration(hc.Timeout))
 		ck.OnChange = func(b *balance.Backend, healthy bool, err error) {
 			if healthy {
 				log.Printf("health: pool %s backend %s is up", name, b.URL)
@@ -117,6 +118,7 @@ func NewServer(cfg *config.Config, now func() time.Time) (*Server, error) {
 		ps := &poolState{
 			proxies:   map[*balance.Backend]proxyPair{},
 			transport: tr,
+			check:     pc.HealthCheck,
 			probe:     &http.Client{Transport: tr, Timeout: time.Duration(cfg.Health.Timeout)},
 		}
 		var bs []*balance.Backend

@@ -3,8 +3,6 @@ package balance
 
 import (
 	"context"
-	"fmt"
-	"net/http"
 	"net/url"
 	"sync"
 	"sync/atomic"
@@ -89,30 +87,6 @@ func (p *Pool) Pick() (b *Backend, release func(), ok bool) {
 	b.inflight.Add(1)
 	var once sync.Once
 	return b, func() { once.Do(func() { b.inflight.Add(-1) }) }, true
-}
-
-// Probe checks one backend. A nil error means healthy.
-type Probe func(ctx context.Context, b *Backend) error
-
-// HTTPProbe returns a probe that does GET path and accepts 2xx responses.
-func HTTPProbe(client *http.Client, path string) Probe {
-	return func(ctx context.Context, b *Backend) error {
-		u := *b.URL
-		u.Path, u.RawQuery = path, ""
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if err != nil {
-			return err
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return err
-		}
-		resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode > 299 {
-			return fmt.Errorf("status %d", resp.StatusCode)
-		}
-		return nil
-	}
 }
 
 // Checker runs active health checks for one pool.
