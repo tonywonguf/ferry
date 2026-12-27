@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -116,5 +117,42 @@ func TestEncodingIsUntouched(t *testing.T) {
 	code, body, h := get(t, c, f.url("/"), nil)
 	if code != 200 || h.Get("X-Asked") != "" || h.Get("Content-Encoding") != "gzip" || len(body) > 10_000 {
 		t.Errorf("status %d, backend saw Accept-Encoding %q, client got %q and %d bytes", code, h.Get("X-Asked"), h.Get("Content-Encoding"), len(body))
+	}
+}
+
+// The backend gets the query as the client wrote it. The Go library removes
+// the parts that it cannot parse.
+func TestQueryIsUntouched(t *testing.T) {
+	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, r.RequestURI) }))
+	defer be.Close()
+	f := startFerry(t, cfgJSON(`"health":{"interval":"1h"},`, []string{host(be)}, oneRoute))
+	for _, target := range []string{"/x?a=1&b=2", "/x?b=1;c=2&a=3", "/x?q=100%&z=1", "/x?", "/x?&&=", "/x"} {
+		c, err := net.Dial("tcp", f.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n", target)
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := io.ReadAll(resp.Body); string(got) != target {
+			t.Errorf("the client asked for %s, the backend got %s", target, got)
+		}
+		c.Close()
+	}
+}
+
+// An answer that breaks in the middle is also an answer in the metrics.
+func TestBrokenAnswerIsCounted(t *testing.T) {
+	f := startFerry(t, cfgJSON(`"health":{"interval":"1h"},`, []string{rawBackend(t, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc")}, oneRoute))
+	if resp, err := client().Get(f.url("/")); err == nil {
+		if b, err := io.ReadAll(resp.Body); err == nil {
+			t.Errorf("the client got %q and no error", b)
+		}
+		resp.Body.Close()
+	}
+	if m := f.metrics(t); !strings.Contains(m, `ferry_requests_total{route="r",code="200"} 1`) {
+		t.Errorf("the metrics do not count the answer:\n%s", m)
 	}
 }

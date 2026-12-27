@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -145,26 +146,32 @@ func TestLatencyAverage(t *testing.T) {
 		p.on(a).Answered(200*time.Millisecond, false)
 		is("a higher sample", at(a), 0.2)
 		p.on(a).Answered(-1, true)
-		is("an unknown time", at(a), 0.2)
+		is("an error with an unknown time", at(a), 0.4)
+		p.on(a).Answered(-1, false)
+		is("an unknown time", at(a), 0.4)
 		p.on(b).Answered(time.Millisecond, true)
-		is("a first error counts from the mean", at(b), 0.4)
-		is("mean", p.meanLatency(time.Now()), 0.3)
-		p.on(b).Failed(time.Second, nil)
-		is("a slow failure", at(b), 1)
+		is("a first error counts from the mean", at(b), 0.8)
+		is("mean", p.meanLatency(time.Now()), 0.6)
+		p.on(b).Failed(2*time.Second, nil)
+		is("a slow failure", at(b), 2)
+		b.latency = latency{0.001, time.Now()}
+		p.on(b).Failed(0, nil)
+		is("an error counts from the mean of the pool", at(b), 0.401)
 		for range 10 {
 			p.on(b).Failed(0, nil)
 		}
 		is("the limit", at(b), 10)
-		if st, _ := p.Status(); st[0].Latency != 200*time.Millisecond || st[2].Latency != 0 {
+		if st, _ := p.Status(); st[0].Latency != 400*time.Millisecond || st[2].Latency != 0 {
 			t.Errorf("status %+v", st)
 		}
 
-		// a: 0.2 s, b: 10 s, c: unknown, so the mean of 5.1 s.
+		// c is unknown, so it gets one request, and then counts as the mean of
+		// a (0.4 s) and b (10 s): 2 x 5.2 s is more than 25 x 0.4 s.
 		var order string
 		for range 26 {
 			order += p.get().Backend.URL.Host
 		}
-		if want := "aaaaaaaaaaaaaaaaaaaaaaaaac"; order != want {
+		if want := "caaaaaaaaaaaaaaaaaaaaaaaaa"; order != want {
 			t.Errorf("picks %s, want %s", order, want)
 		}
 
@@ -173,6 +180,63 @@ func TestLatencyAverage(t *testing.T) {
 		q.on(q.backends[0]).Answered(time.Second, false)
 		if q.get().Timed || !p.get().Timed || !q.backends[0].latency.since.IsZero() {
 			t.Error("only peak_ewma uses the latency")
+		}
+	})
+}
+
+// Some backends answer an error before they have the whole body. The time is
+// not known then, but the error still counts. (Before the first good answer
+// nothing better is known, so the test starts after it.)
+func TestEarlyErrorsCount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPool(config.PeakEWMA, "a", "b", "c")
+		p.on(p.backends[0]).Answered(10*time.Millisecond, false)
+		p.on(p.backends[1]).Answered(10*time.Millisecond, false)
+		var wg sync.WaitGroup
+		var bad atomic.Int64
+		for range 8 {
+			wg.Go(func() {
+				for range 100 {
+					l := p.get()
+					if l.Backend.URL.Host == "c" {
+						bad.Add(1)
+						time.Sleep(200 * time.Microsecond)
+						l.Answered(-1, true)
+					} else {
+						time.Sleep(10 * time.Millisecond)
+						l.Answered(10*time.Millisecond, false)
+					}
+					l.Release()
+				}
+			})
+		}
+		wg.Wait()
+		if n := bad.Load(); n > 15 {
+			t.Errorf("%d of 800 requests went to the backend that fails", n)
+		} else {
+			t.Logf("%d of 800 requests went to the backend that fails", n)
+		}
+	})
+}
+
+// With one request at a time a known backend always looks better than the mean.
+// A new backend must get a request all the same.
+func TestNewBackendGetsTraffic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPool(config.PeakEWMA, "a", "b", "c")
+		got := map[string]int{}
+		took := map[string]time.Duration{"a": 9 * time.Millisecond, "b": 20 * time.Millisecond, "c": 5 * time.Millisecond}
+		p.on(p.backends[0]).Answered(took["a"], false)
+		p.on(p.backends[1]).Answered(took["b"], false)
+		for range 100 {
+			l := p.get()
+			got[l.Backend.URL.Host]++
+			time.Sleep(took[l.Backend.URL.Host])
+			l.Answered(took[l.Backend.URL.Host], false)
+			l.Release()
+		}
+		if got["c"] < 90 {
+			t.Errorf("picks %v, want nearly all for the new and fastest backend", got)
 		}
 	})
 }

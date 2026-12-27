@@ -468,3 +468,52 @@ func TestSlowUploadsHoldNoSlot(t *testing.T) {
 		t.Errorf("status %d, Retry-After %q, want 503 and 1", code, h.Get("Retry-After"))
 	}
 }
+
+// A gRPC client opens a stream, sends one message and waits for the answer. The
+// backend dies. The client must get an error, and not wait for ever.
+func TestDeadBackendEndsAnOpenStream(t *testing.T) {
+	var p http.Protocols
+	p.SetUnencryptedHTTP2(true)
+	got := make(chan bool, 10)
+	be := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadFull(r.Body, make([]byte, 5))
+		got <- true
+		<-r.Context().Done()
+	}))
+	be.Config.Protocols = &p
+	be.Start()
+	defer be.Close()
+	f := startFerry(t, strings.Replace(poolCfg(`"protocol":"h2c",`, `"health":{"interval":"1h"},`, host(be)), `{`, `{"h2c":true,`, 1))
+	c := &http.Client{Transport: &http.Transport{Protocols: &p}}
+	answers := make(chan int, 10)
+	for range 10 {
+		body, w := io.Pipe()
+		defer w.Close()
+		req, _ := http.NewRequest("POST", f.url("/pkg.Echo/Chat"), body)
+		req.Header.Set("Content-Type", "application/grpc")
+		go w.Write([]byte("hello"))
+		go func() {
+			resp, err := c.Do(req)
+			if err != nil {
+				answers <- 0
+				return
+			}
+			resp.Body.Close()
+			answers <- resp.StatusCode
+		}()
+		<-got
+	}
+	be.Listener.Close()
+	be.CloseClientConnections()
+	for range 10 {
+		select {
+		case code := <-answers:
+			if code != 502 {
+				t.Errorf("status %d, want 502", code)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("a client still waits 3 s after its backend died")
+		}
+	}
+	f.log.waitCount(t, "is down", 1, 3*time.Second)
+}
