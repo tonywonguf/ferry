@@ -24,6 +24,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	tuneGC()
 	rel, err := NewReloader(context.Background(), func() (*config.Config, error) { return config.Load(*path) })
 	if err != nil {
 		log.Fatal(err)

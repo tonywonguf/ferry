@@ -188,6 +188,7 @@ func newProxy(tr http.RoundTripper, flush time.Duration, trusted []netip.Prefix)
 	return &httputil.ReverseProxy{
 		Transport:     tr,
 		FlushInterval: flush,
+		BufferPool:    &buffers,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			if up := pr.Out.Header.Get("Upgrade"); up != "" && !strings.EqualFold(up, "websocket") {
 				pr.Out.Header.Del("Upgrade")
