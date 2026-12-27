@@ -87,7 +87,7 @@ func TestServer(t *testing.T) {
 	}
 
 	m := httptest.NewRecorder()
-	srv.ServeHTTP(m, httptest.NewRequest("GET", "/metrics", nil))
+	srv.ServeMetrics(m, httptest.NewRequest("GET", "/metrics", nil))
 	for _, want := range []string{
 		`ferry_requests_total{route="api",code="200"} 2`,
 		`ferry_requests_total{route="api",code="401"} 3`,

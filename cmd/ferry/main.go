@@ -62,6 +62,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if cfg.AdminListen != "" {
+		al, err := net.Listen("tcp", cfg.AdminListen)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("metrics on %s", al.Addr())
+		go (&http.Server{Handler: rel.Admin(), ReadTimeout: 10 * time.Second}).Serve(al)
+	}
 	// The real address (not cfg.Listen) so that ":0" in tests shows the port.
 	log.Printf("ferry listening on %s (tls=%v h2c=%v)", ln.Addr(), hs.TLSConfig != nil, cfg.H2C)
 	if hs.TLSConfig != nil {

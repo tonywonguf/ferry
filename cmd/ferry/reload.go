@@ -96,8 +96,8 @@ func (r *Reloader) Reload() error {
 	if err != nil {
 		return err
 	}
-	if old != nil && (old.Listen != cfg.Listen || old.H2C != cfg.H2C) {
-		log.Printf("reload: listen and h2c changes need a restart; still serving on %s", old.Listen)
+	if old != nil && (old.Listen != cfg.Listen || old.AdminListen != cfg.AdminListen || old.H2C != cfg.H2C) {
+		log.Printf("reload: listen, admin_listen and h2c changes need a restart; still serving on %s", old.Listen)
 	}
 	return nil
 }
@@ -107,6 +107,15 @@ func (r *Reloader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.active.Add(1)
 	defer r.active.Done()
 	r.cur.Load().srv.ServeHTTP(w, req)
+}
+
+// Admin returns the handler of the admin listener.
+func (r *Reloader) Admin() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, req *http.Request) {
+		r.cur.Load().srv.ServeMetrics(w, req)
+	})
+	return mux
 }
 
 // Config returns the active config.

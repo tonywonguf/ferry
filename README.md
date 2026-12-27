@@ -49,7 +49,7 @@ not claimed. Every number in this file comes from a test or from
   backend serves for it. `X-Original-URL` and `X-Rewrite-URL` do not pass,
   and neither do headers like `X_Forwarded_For`, which some backends read as
   `X-Forwarded-For`.
-- **Metrics**: `GET /metrics` in the Prometheus text format: request counts
+- **Metrics**: `GET /metrics` on `admin_listen` in the Prometheus text format: request counts
   by route and code, a latency histogram per route, backend health.
 
 ## Config example
@@ -57,6 +57,7 @@ not claimed. Every number in this file comes from a test or from
 ```json
 {
   "listen": ":8443",
+  "admin_listen": "127.0.0.1:9100",
   "tls": {"cert_file": "server.pem", "key_file": "server.key", "client_ca_file": "clients-ca.pem"},
   "trusted_proxies": ["10.0.0.0/8"],
   "health": {"interval": "2s", "timeout": "1s", "path": "/healthz", "down_after": 3, "up_after": 2},
@@ -76,6 +77,7 @@ not claimed. Every number in this file comes from a test or from
 | Field | Meaning |
 |---|---|
 | `listen` | listen address (required) |
+| `admin_listen` | address for `/metrics`; the page names the backends, so keep it private (default: no metrics page) |
 | `tls` | `cert_file`, `key_file`; `client_ca_file` turns on mTLS |
 | `h2c` | serve HTTP/2 without TLS next to HTTP/1.1 (not with `tls`) |
 | `trusted_proxies` | IPs or CIDR ranges whose `X-Forwarded-For` is believed (default none) |
@@ -223,10 +225,8 @@ What ferry does not do:
 - `X-Forwarded-Host` and `X-Forwarded-Proto` always describe the request that
   ferry received; only `X-Forwarded-For` uses `trusted_proxies`. No
   `Forwarded` (RFC 7239) header.
-- A reload cannot change `listen` or `h2c`, or turn TLS or mTLS on or off;
+- A reload cannot change `listen`, `admin_listen` or `h2c`, or turn TLS or mTLS on or off;
   that needs a restart.
-- `/metrics` is served on the same listener and hides any route for that
-  exact path.
 - No request or response body limits, no per-route timeouts, no access log.
 - The benchmark ran on one laptop-class machine over loopback. It says nothing
   about production network paths.
