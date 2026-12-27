@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/tonywonguf/ferry/internal/config"
@@ -39,7 +40,7 @@ func TestGRPCProbeAnswers(t *testing.T) {
 		{500, "\x00\x00\x00\x00\x02\x08\x01", "0", "http status 500"},
 	} {
 		code, body, trailer = tc.code, tc.body, tc.trailer
-		err := probe(context.Background(), NewBackend(u))
+		err := probe(context.Background(), &Backend{URL: u})
 		if (tc.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%d %q: error %v, want %q", tc.code, tc.body, err, tc.want)
 		}
@@ -54,5 +55,39 @@ func TestHostPort(t *testing.T) {
 		if got := hostPort(u); got != want {
 			t.Errorf("hostPort(%s) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+func TestHTTPProbe(t *testing.T) {
+	status := http.StatusOK
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path != "/healthz" {
+			w.WriteHeader(404)
+			return
+		}
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL + "/ignored?x=1")
+	b := &Backend{URL: u}
+	probe := HTTPProbe(srv.Client(), "/healthz")
+	if err := probe(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	status = 503
+	mu.Unlock()
+	if err := probe(context.Background(), b); err == nil {
+		t.Fatal("503 must fail")
+	}
+	if err := HTTPProbe(srv.Client(), "/other")(context.Background(), b); err == nil {
+		t.Fatal("404 must fail")
+	}
+	srv.Close()
+	if err := probe(context.Background(), b); err == nil {
+		t.Fatal("closed server must fail")
 	}
 }

@@ -19,11 +19,13 @@ func TestServer(t *testing.T) {
 	}))
 	defer backend.Close()
 
+	dead := httptest.NewServer(http.NotFoundHandler())
+	dead.Close()
 	secret := []byte("s3cret")
 	cfg := &config.Config{
 		Pools: map[string]config.Pool{
 			"up":   {Backends: []string{backend.URL}},
-			"down": {Backends: []string{backend.URL}},
+			"down": {Backends: []string{dead.URL}},
 		},
 		Routes: []config.Route{
 			{Name: "api", PathPrefix: "/api/", Pool: "up",
@@ -33,11 +35,10 @@ func TestServer(t *testing.T) {
 		},
 	}
 	fixed := time.Unix(1_700_000_000, 0)
-	srv, err := NewServer(cfg, func() time.Time { return fixed })
+	srv, err := NewServer(cfg, func() time.Time { return fixed }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.Pools["down"].Backends()[0].SetHealthy(false)
 
 	tok := auth.SignHS256(map[string]any{"sub": "alice", "exp": fixed.Unix() + 60}, secret)
 	expired := auth.SignHS256(map[string]any{"sub": "alice", "exp": fixed.Unix() - 600}, secret)
@@ -93,7 +94,10 @@ func TestServer(t *testing.T) {
 		`ferry_requests_total{route="api",code="401"} 3`,
 		`ferry_requests_total{route="api",code="429"} 1`,
 		`ferry_requests_total{route="dead",code="502"} 1`,
-		`ferry_backend_up{pool="down",backend="` + backend.URL + `"} 0`,
+		`ferry_backend_up{pool="down",backend="` + dead.URL + `"} 1`,
+		`ferry_backend_open_requests{pool="down",backend="` + dead.URL + `"} 0`,
+		`ferry_retries_total{pool="down"} 0`,
+		"# TYPE ferry_retries_denied_total counter\nferry_retries_denied_total{pool=\"down\"} 0\n",
 		`ferry_backend_up{pool="up",backend="` + backend.URL + `"} 1`,
 		"# TYPE ferry_backend_up gauge\n",
 	} {
@@ -114,7 +118,7 @@ func TestRateLimitPerSubjectAndIP(t *testing.T) {
 			{Name: "jwt", PathPrefix: "/jwt/", Pool: "p", RateLimit: &config.RateLimit{Rate: 0.001, Burst: 1}, Auth: config.Auth{Type: "jwt", Secret: secret}},
 		},
 	}
-	srv, _ := NewServer(cfg, nil)
+	srv, _ := NewServer(cfg, nil, nil)
 	get := func(path, addr, tok string) int {
 		req := httptest.NewRequest("GET", path, nil)
 		req.RemoteAddr = addr
@@ -144,7 +148,7 @@ func TestBackendError502(t *testing.T) {
 		Pools:  map[string]config.Pool{"p": {Backends: []string{url}}},
 		Routes: []config.Route{{Name: "r", PathPrefix: "/", Pool: "p", Auth: config.Auth{Type: "none"}}},
 	}
-	srv, _ := NewServer(cfg, nil)
+	srv, _ := NewServer(cfg, nil, nil)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 	if rec.Code != 502 {
@@ -165,7 +169,7 @@ func TestJWTRequireExp(t *testing.T) {
 			{Name: "lax", PathPrefix: "/lax", Pool: "p", Auth: config.Auth{Type: "jwt", Secret: secret, RequireExp: &no}},
 		},
 	}
-	srv, err := NewServer(cfg, nil)
+	srv, err := NewServer(cfg, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +211,7 @@ func TestXForwardedFor(t *testing.T) {
 		Routes:  []config.Route{{Name: "r", PathPrefix: "/", Pool: "p", Auth: config.Auth{Type: "none"}, RateLimit: &config.RateLimit{Rate: 0.001, Burst: 1}}},
 		Trusted: trusted,
 	}
-	srv, err := NewServer(cfg, nil)
+	srv, err := NewServer(cfg, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

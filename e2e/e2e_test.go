@@ -203,13 +203,13 @@ func TestFailoverOnKill(t *testing.T) {
 	// Worst case: down_after failed probes, each started at most one interval
 	// apart and taking up to timeout, plus the metrics poll period.
 	bound := time.Duration(downAfter+1)*interval + timeout + 200*time.Millisecond
-	t.Logf("kill->marked down %v (bound %v); failed requests before mark-down %d; last failure %v after kill; %d requests after mark-down, %d failed",
-		detect.Round(time.Millisecond), bound, failedBefore, lastFail.Sub(killAt).Round(time.Millisecond), after, failedAfter)
+	t.Logf("kill->marked down %v (bound %v); failed requests before mark-down %d; %d requests after mark-down, %d failed",
+		detect.Round(time.Millisecond), bound, failedBefore, after, failedAfter)
 	if detect > bound {
 		t.Errorf("detection window %v exceeds bound %v", detect, bound)
 	}
-	if lastFail.Sub(killAt) > bound {
-		t.Errorf("failures went on for %v after the kill, bound %v", lastFail.Sub(killAt), bound)
+	if failedBefore != 0 {
+		t.Errorf("%d requests failed before the mark-down, the last one %v after the kill", failedBefore, lastFail.Sub(killAt))
 	}
 	if failedAfter != 0 || fromB != 0 {
 		t.Errorf("after mark-down: %d failed, %d from B, want 0 and 0", failedAfter, fromB)

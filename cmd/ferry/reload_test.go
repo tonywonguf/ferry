@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -231,5 +234,179 @@ func TestReloadSwapLosesNoRequests(t *testing.T) {
 	}
 	if seen[0].Load() == 0 || seen[1].Load() == 0 {
 		t.Errorf("swap did not take effect: A=%d B=%d", seen[0].Load(), seen[1].Load())
+	}
+}
+
+// A reload keeps what did not change: pools, connections and rate limiters.
+func TestReloadKeepsWhatDidNotChange(t *testing.T) {
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	dir := t.TempDir()
+	writeCA := func(from string) {
+		pem, err := os.ReadFile(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(ca, pem, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCA(testpki.NewCA(t, dir).CAFile)
+	mk := func(change func(*config.Config)) *config.Config {
+		c := &config.Config{
+			Health: config.Health{Interval: config.Duration(time.Hour)},
+			Pools: map[string]config.Pool{
+				"p": {Backends: []string{"http://a", "http://b"}},
+				"s": {Backends: []string{"https://a"}, TLSCAFile: ca},
+			},
+			Routes: []config.Route{{Name: "r", PathPrefix: "/", Pool: "p", RateLimit: &config.RateLimit{Rate: 1, Burst: 1}}, {Name: "free", PathPrefix: "/free", Pool: "s"}},
+		}
+		if change != nil {
+			change(c)
+		}
+		return c
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first, err := NewServer(mk(nil), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Start(ctx, nil)
+
+	type kept struct{ pool, connections, limiter bool }
+	setPool := func(f func(*config.Pool)) func(*config.Config) {
+		return func(c *config.Config) { p := c.Pools["p"]; f(&p); c.Pools["p"] = p }
+	}
+	for name, tc := range map[string]struct {
+		change func(*config.Config)
+		want   kept
+	}{
+		"nothing":          {nil, kept{true, true, true}},
+		"backends":         {setPool(func(p *config.Pool) { p.Backends = []string{"http://c"} }), kept{true, true, true}},
+		"response timeout": {setPool(func(p *config.Pool) { p.ResponseTimeout = 5 }), kept{false, false, true}},
+		"connect timeout":  {setPool(func(p *config.Pool) { p.ConnectTimeout = 5 }), kept{false, false, true}},
+		"protocol":         {setPool(func(p *config.Pool) { p.Protocol = "h2c" }), kept{false, false, true}},
+		"rate":             {func(c *config.Config) { c.Routes[0].RateLimit.Rate = 2 }, kept{true, true, false}},
+		"burst":            {func(c *config.Config) { c.Routes[0].RateLimit.Burst = 2 }, kept{true, true, false}},
+		"route name":       {func(c *config.Config) { c.Routes[0].Name = "x" }, kept{true, true, false}},
+	} {
+		srv, err := NewServer(mk(tc.change), nil, first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs := srv.routes["r"]
+		if rs == nil {
+			rs = srv.routes["x"]
+		}
+		got := kept{srv.pools["p"].pool == first.pools["p"].pool, srv.pools["p"].base == first.pools["p"].base, rs.limiter == first.routes["r"].limiter}
+		if got != tc.want {
+			t.Errorf("%s changed: kept %+v, want %+v", name, got, tc.want)
+		}
+	}
+	// A route that had no limit gets a new one.
+	limited, err := NewServer(mk(func(c *config.Config) { c.Routes[1].RateLimit = &config.RateLimit{Rate: 1, Burst: 1} }), nil, first)
+	if err != nil || limited.routes["free"].limiter == nil {
+		t.Errorf("no limiter for the route: %v", err)
+	}
+
+	// New contents of the CA file need new connections. A missing file is an error.
+	same, _ := NewServer(mk(nil), nil, first)
+	writeCA(testpki.NewCA(t, t.TempDir()).CAFile)
+	other, _ := NewServer(mk(nil), nil, first)
+	if same.pools["s"].base != first.pools["s"].base || other.pools["s"].base == first.pools["s"].base {
+		t.Error("the connections must depend on the contents of the CA file")
+	}
+	os.Remove(ca)
+	if _, err := NewServer(mk(nil), nil, first); err == nil {
+		t.Error("want an error for the missing CA file")
+	}
+}
+
+// When a pool leaves the configuration, its health checks and its idle
+// connections end.
+func TestReloadStopsOldPools(t *testing.T) {
+	gone := config.Pool{Backends: []string{"http://127.0.0.1:1"}}
+	t.Run("other name", func(t *testing.T) { testStopsOldPool(t, "q", gone) })
+	gone.ConnectTimeout = config.Duration(time.Second)
+	t.Run("other connections", func(t *testing.T) { testStopsOldPool(t, "p", gone) })
+}
+
+// testStopsOldPool replaces the pool p by next with a reload.
+func testStopsOldPool(t *testing.T, name string, next config.Pool) {
+	var checks atomic.Int64
+	open := map[net.Conn]bool{}
+	var mu sync.Mutex
+	be := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { checks.Add(1) }))
+	be.Config.ConnState = func(c net.Conn, st http.ConnState) {
+		mu.Lock()
+		defer mu.Unlock()
+		if st == http.StateClosed {
+			delete(open, c)
+		} else {
+			open[c] = true
+		}
+	}
+	be.Start()
+	defer be.Close()
+	health := config.Health{Interval: config.Duration(5 * time.Millisecond), Timeout: config.Duration(time.Second), Path: "/", DownAfter: 1, UpAfter: 1}
+	route := []config.Route{{Name: "r", PathPrefix: "/", Pool: "p"}}
+	cur := &config.Config{Health: health, Pools: map[string]config.Pool{"p": {Backends: []string{be.URL}}}, Routes: route}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rel, err := NewReloader(ctx, func() (*config.Config, error) { return cur, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait := func(what string, ok func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("no %s", what)
+			}
+		}
+	}
+	wait("health check", func() bool { return checks.Load() > 2 })
+	cur = &config.Config{Health: health, Pools: map[string]config.Pool{name: next}, Routes: []config.Route{{Name: "r", PathPrefix: "/", Pool: name}}}
+	if err := rel.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	wait("end of the connections", func() bool { mu.Lock(); defer mu.Unlock(); return len(open) == 0 })
+	n := checks.Load()
+	time.Sleep(50 * time.Millisecond)
+	if d := checks.Load() - n; d > 1 {
+		t.Errorf("%d health checks of a pool that is gone", d)
+	}
+}
+
+// The listeners cannot change without a restart, so the log must say it.
+func TestReloadLogsRestartOnlyChanges(t *testing.T) {
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	be := namedBackend(t, "A")
+	cur := baseCfg(be.URL, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rel, err := NewReloader(ctx, func() (*config.Config, error) { return cur, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*config.Config){
+		"nothing": func(*config.Config) {}, "listen": func(c *config.Config) { c.Listen = ":1" },
+		"admin": func(c *config.Config) { c.AdminListen = ":2" }, "h2c": func(c *config.Config) { c.H2C = true },
+	} {
+		cur = baseCfg(be.URL, nil)
+		if err := rel.Reload(); err != nil {
+			t.Fatal(err)
+		}
+		logged.Reset()
+		cur = baseCfg(be.URL, nil)
+		change(cur)
+		if err := rel.Reload(); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(logged.String(), "need a restart"); got != (name != "nothing") {
+			t.Errorf("%s changed: log %q", name, logged.String())
+		}
 	}
 }

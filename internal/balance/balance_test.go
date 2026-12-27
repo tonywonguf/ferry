@@ -3,311 +3,347 @@ package balance
 import (
 	"context"
 	"errors"
-	"net/http"
-	"net/http/httptest"
+	"fmt"
+	"math/rand/v2"
 	"net/url"
+	"reflect"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tonywonguf/ferry/internal/config"
 )
 
-func mkPool(strategy string, n int) *Pool {
-	var bs []*Backend
-	for i := 0; i < n; i++ {
-		u, _ := url.Parse("http://b" + string(rune('0'+i)) + ":80")
-		bs = append(bs, NewBackend(u))
+func urls(names ...string) []*url.URL {
+	var out []*url.URL
+	for _, n := range names {
+		out = append(out, &url.URL{Scheme: "http", Host: n})
 	}
-	return NewPool(strategy, bs)
+	return out
 }
 
-func host(b *Backend) string { return b.URL.Host }
+func newPool(strategy string, names ...string) *Pool {
+	return NewPool(Settings{Strategy: strategy, Backends: urls(names...), Check: Check{DownAfter: 1, UpAfter: 1}})
+}
+
+func (p *Pool) setDown(names ...string) {
+	for _, b := range p.backends {
+		b.up = !slices.Contains(names, b.URL.Host)
+	}
+}
+
+// picks makes n requests one after the other and counts the backends.
+func picks(p *Pool, n int) map[string]int {
+	got := map[string]int{}
+	for range n {
+		b := p.Pick()
+		got[b.URL.Host]++
+		p.Release(b)
+	}
+	return got
+}
 
 func TestRoundRobin(t *testing.T) {
-	p := mkPool(config.RoundRobin, 3)
-	var got []string
-	for i := 0; i < 6; i++ {
-		b, rel, ok := p.Pick()
-		if !ok {
-			t.Fatal("no backend")
-		}
-		rel()
-		got = append(got, host(b))
+	p := newPool(config.RoundRobin, "a", "b", "c")
+	var order string
+	for range 7 {
+		order += p.Pick().URL.Host // still open, but round robin does not care
 	}
-	want := []string{"b0:80", "b1:80", "b2:80", "b0:80", "b1:80", "b2:80"}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("got %v want %v", got, want)
-		}
+	if order != "abcabca" {
+		t.Errorf("order %s", order)
 	}
-}
-
-func TestRoundRobinSkipsDown(t *testing.T) {
-	p := mkPool("", 3)
-	p.backends[1].SetHealthy(false)
-	counts := map[string]int{}
-	for i := 0; i < 10; i++ {
-		b, rel, ok := p.Pick()
-		if !ok {
-			t.Fatal("no backend")
-		}
-		rel()
-		counts[host(b)]++
-	}
-	if counts["b1:80"] != 0 || counts["b0:80"] == 0 || counts["b2:80"] == 0 {
-		t.Fatalf("counts = %v", counts)
-	}
-}
-
-func TestAllDown(t *testing.T) {
-	for _, s := range []string{config.RoundRobin, config.LeastRequests} {
-		p := mkPool(s, 2)
-		for _, b := range p.backends {
-			b.SetHealthy(false)
-		}
-		if b, rel, ok := p.Pick(); ok || b != nil || rel != nil {
-			t.Errorf("%s: pick with all down = %v %v %v", s, b, rel != nil, ok)
-		}
-	}
-	if _, _, ok := NewPool("", nil).Pick(); ok {
-		t.Error("empty pool picked")
+	// The backends that are left share the requests of one that is down.
+	p.setDown("b")
+	if got := picks(p, 100); got["a"] != 50 || got["c"] != 50 {
+		t.Errorf("with b down: %v, want 50 for a and c", got)
 	}
 }
 
 func TestLeastRequests(t *testing.T) {
-	p := mkPool(config.LeastRequests, 3)
-	b0, r0, _ := p.Pick()
-	b1, r1, _ := p.Pick()
-	b2, r2, _ := p.Pick()
-	if b0 == b1 || b1 == b2 || b0 == b2 {
-		t.Fatalf("expected three distinct backends, got %s %s %s", host(b0), host(b1), host(b2))
+	p := newPool(config.LeastRequests, "a", "b", "c")
+	a, b, c := p.Pick(), p.Pick(), p.Pick()
+	if a.URL.Host+b.URL.Host+c.URL.Host != "abc" {
+		t.Fatal("three open requests must use three backends")
 	}
-	r1()
-	b, r, _ := p.Pick() // the only idle one
-	if b != b1 {
-		t.Fatalf("picked %s, want %s", host(b), host(b1))
+	p.Release(b)
+	if got := p.Pick(); got != b {
+		t.Errorf("got %s, want b, the only idle one", got.URL.Host)
 	}
-	r()
-	r0()
-	r2()
-	for _, bk := range p.backends {
-		if bk.Inflight() != 0 {
-			t.Fatalf("inflight leak on %s: %d", host(bk), bk.Inflight())
-		}
-	}
-	// skips unhealthy even when idle
-	b1.SetHealthy(false)
-	b0.SetHealthy(false)
-	if b, rel, _ := p.Pick(); b != b2 {
-		t.Fatalf("picked %s, want b2", host(b))
-	} else {
-		rel()
+	p.setDown("b")
+	p.Release(b)
+	if got := p.Pick(); got != a {
+		t.Errorf("got %s, want a: b is idle but down", got.URL.Host)
 	}
 }
 
-func TestReleaseIdempotent(t *testing.T) {
-	p := mkPool("", 1)
-	b, rel, _ := p.Pick()
-	if b.Inflight() != 1 {
-		t.Fatal("want 1")
+func TestAllDownMeansAllUsed(t *testing.T) {
+	p := newPool(config.RoundRobin, "a", "b")
+	p.setDown("a", "b")
+	if got := picks(p, 10); got["a"] != 5 || got["b"] != 5 {
+		t.Errorf("got %v, want both", got)
 	}
-	rel()
-	rel()
-	if b.Inflight() != 0 {
-		t.Fatalf("inflight = %d", b.Inflight())
+	if b := newPool("").Pick(); b != nil {
+		t.Errorf("empty pool: %v", b)
 	}
 }
 
-func TestConcurrentPick(t *testing.T) {
-	p := mkPool(config.LeastRequests, 4)
-	var wg sync.WaitGroup
-	for i := 0; i < 50; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, rel, ok := p.Pick()
-			if ok {
-				rel()
+func TestRetryPicksAnother(t *testing.T) {
+	p := newPool(config.RoundRobin, "a", "b", "c")
+	a := p.Pick()
+	b := p.Retry([]*Backend{a})
+	c := p.Retry([]*Backend{a, b})
+	if a == b || b == c || a == c {
+		t.Error("a retry must use another backend")
+	}
+	if got := p.Retry([]*Backend{a, b, c}); got != nil {
+		t.Errorf("got %s, want none", got.URL.Host)
+	}
+	p.setDown("b")
+	if got := p.Retry([]*Backend{a, c}); got != nil {
+		t.Errorf("got %s, which is down", got.URL.Host)
+	}
+	if _, st := p.Status(); st != (Stats{Repeated: 2}) {
+		t.Errorf("stats %+v, want 2 repeats", st)
+	}
+}
+
+// Whatever happens, the repeats stay under 0.2 for each request plus 100.
+func TestRetryBudget(t *testing.T) {
+	p := newPool(config.RoundRobin, "a", "b", "c")
+	repeats, denied := 0, uint64(0)
+	const requests = 10_000
+	for range requests {
+		tried := []*Backend{p.Pick()}
+		for len(tried) < 3 {
+			b := p.Retry(tried)
+			if b == nil {
+				denied++
+				break
 			}
-		}()
-	}
-	wg.Wait()
-	for _, b := range p.backends {
-		if b.Inflight() != 0 {
-			t.Fatal("leak")
+			repeats++
+			tried = append(tried, b)
 		}
 	}
-}
-
-// scripted probe: results per backend host, consumed in order.
-type script struct {
-	mu  sync.Mutex
-	res map[string][]bool
-}
-
-func (s *script) probe(_ context.Context, b *Backend) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r := s.res[host(b)]
-	if len(r) == 0 {
-		return nil
+	if bound := requests/5 + 100; repeats > bound || repeats < bound-2 {
+		t.Errorf("%d repeats, want at most %d and nearly that", repeats, bound)
 	}
-	s.res[host(b)] = r[1:]
-	if r[0] {
-		return nil
+	if _, st := p.Status(); st.Repeated != uint64(repeats) || st.NoBudget != denied || denied == 0 {
+		t.Errorf("stats %+v", st)
 	}
-	return errors.New("down")
+	// Good times refill the reserve, but not above 100.
+	picks(p, 5000)
+	n := 0
+	for a := p.Pick(); p.Retry([]*Backend{a}) != nil; n++ {
+	}
+	if n != 100 {
+		t.Errorf("%d repeats after a quiet time, want 100", n)
+	}
 }
 
-func TestCheckerThresholds(t *testing.T) {
-	p := mkPool("", 2)
-	s := &script{res: map[string][]bool{
-		// b0: F F T F F F T T  -> a success resets the failure streak
-		"b0:80": {false, false, true, false, false, false, true, true},
-	}}
-	c := NewChecker(p, s.probe, 3, 2, 0)
-	b0 := p.backends[0]
-	steps := []bool{true, true, true, true, true, false, false, true} // healthy after each round
-	for i, want := range steps {
-		c.Check(context.Background())
-		if b0.Healthy() != want {
-			t.Fatalf("round %d: healthy=%v want %v", i, b0.Healthy(), want)
+func TestFailuresInARow(t *testing.T) {
+	p := newPool(config.RoundRobin, "a", "b")
+	var events []string
+	p.OnChange = func(b *Backend, up bool, err error) {
+		events = append(events, fmt.Sprintf("%s %v %v", b.URL.Host, up, err))
+	}
+	a, gone := p.backends[0], errors.New("gone")
+	fail := func(n int) {
+		for range n {
+			p.Failed(a, gone)
 		}
 	}
-	if !p.backends[1].Healthy() {
-		t.Fatal("b1 should stay healthy")
+	fail(4)
+	p.Answered(a)
+	fail(4)
+	if !a.up || events != nil {
+		t.Fatalf("up %v, events %v: an answer in between must reset the count", a.up, events)
+	}
+	fail(3)
+	if a.up || !reflect.DeepEqual(events, []string{"a false gone"}) {
+		t.Fatalf("up %v, events %v, want one event", a.up, events)
+	}
+	p.Answered(a) // a late answer is not a health check
+	if a.up {
+		t.Error("an answer marked the backend up")
+	}
+	// The count starts again after the backend came back.
+	p.checked(a, p.check, nil)
+	if fail(4); !a.up {
+		t.Error("down after 4 failures")
 	}
 }
 
-func TestCheckerClamps(t *testing.T) {
-	p := mkPool("", 1)
-	s := &script{res: map[string][]bool{"b0:80": {false, true}}}
-	c := NewChecker(p, s.probe, 0, 0, 0)
-	c.Check(context.Background())
-	if p.backends[0].Healthy() {
-		t.Fatal("one failure should mark down when threshold clamps to 1")
+// Good checks from before the failures must not bring the backend back.
+func TestUpNeedsNewChecks(t *testing.T) {
+	p := newPool("", "a", "b")
+	c := Check{DownAfter: 1, UpAfter: 2}
+	a := p.backends[0]
+	for range 10 {
+		p.checked(a, c, nil)
 	}
-	c.Check(context.Background())
-	if !p.backends[0].Healthy() {
-		t.Fatal("one success should mark up")
+	for range 5 {
+		p.Failed(a, errors.New("x"))
 	}
-}
-
-func TestCheckerTimeoutAndRun(t *testing.T) {
-	p := mkPool("", 1)
-	slow := func(ctx context.Context, b *Backend) error {
-		<-ctx.Done()
-		return ctx.Err()
+	if p.checked(a, c, nil); a.up {
+		t.Error("up after one good check")
 	}
-	c := NewChecker(p, slow, 1, 1, 10*time.Millisecond)
-	ticks := make(chan time.Time)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { c.Run(ctx, ticks); close(done) }()
-	ticks <- time.Time{}
-	ticks <- time.Time{} // second send returns only after the first Check finished
-	cancel()
-	<-done
-	if p.backends[0].Healthy() {
-		t.Fatal("timeout should count as failure")
+	if !p.checked(a, c, nil) || !a.up {
+		t.Error("not up after two good checks")
 	}
 }
 
-func TestHTTPProbe(t *testing.T) {
-	status := http.StatusOK
+func TestCheckThresholds(t *testing.T) {
+	p := newPool("", "a")
+	c := Check{DownAfter: 3, UpAfter: 2}
+	a := p.backends[0]
+	bad := errors.New("bad")
+	was := true
+	for i, step := range []struct {
+		err error
+		up  bool
+	}{{bad, true}, {bad, true}, {nil, true}, {bad, true}, {bad, true}, {bad, false}, {bad, false}, {nil, false}, {bad, false}, {nil, false}, {nil, true}, {nil, true}} {
+		if changed := p.checked(a, c, step.err); a.up != step.up || changed != (step.up != was) {
+			t.Fatalf("step %d: up %v changed %v, want up %v", i, a.up, changed, step.up)
+		}
+		was = step.up
+	}
+}
+
+func TestCheckAll(t *testing.T) {
+	p := newPool("", "good", "bad", "slow")
 	var mu sync.Mutex
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	events := map[string]error{}
+	p.OnChange = func(b *Backend, up bool, err error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if r.URL.Path != "/healthz" {
-			w.WriteHeader(404)
-			return
+		events[fmt.Sprintf("%s %v", b.URL.Host, up)] = err
+	}
+	bad := errors.New("bad")
+	probe := func(ctx context.Context, b *Backend) error {
+		switch b.URL.Host {
+		case "bad":
+			return bad
+		case "slow":
+			<-ctx.Done()
+			return ctx.Err()
 		}
-		w.WriteHeader(status)
-	}))
-	defer srv.Close()
-	u, _ := url.Parse(srv.URL + "/ignored?x=1")
-	b := NewBackend(u)
-	probe := HTTPProbe(srv.Client(), "/healthz")
-	if err := probe(context.Background(), b); err != nil {
-		t.Fatal(err)
+		return nil
 	}
-	mu.Lock()
-	status = 503
-	mu.Unlock()
-	if err := probe(context.Background(), b); err == nil {
-		t.Fatal("503 must fail")
+	p.check = Check{Probe: probe, Timeout: 10 * time.Millisecond, DownAfter: 1, UpAfter: 1}
+	p.CheckAll(context.Background())
+	if want := map[string]error{"bad false": bad, "slow false": context.DeadlineExceeded}; !reflect.DeepEqual(events, want) {
+		t.Errorf("events %v, want %v", events, want)
 	}
-	if err := HTTPProbe(srv.Client(), "/other")(context.Background(), b); err == nil {
-		t.Fatal("404 must fail")
-	}
-	srv.Close()
-	if err := probe(context.Background(), b); err == nil {
-		t.Fatal("closed server must fail")
+	// A check that ferry stops itself says nothing about the backend.
+	p.setDown()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p.CheckAll(ctx)
+	if !p.backends[2].up {
+		t.Error("a canceled check marked the backend down")
 	}
 }
 
-// Concurrent picks must always find the one healthy backend. A version that
-// advanced the shared counter on every scan step could skip it under
-// contention and report no healthy backend.
-func TestPickConcurrentFindsHealthy(t *testing.T) {
+// Reloads must not move the next check away.
+func TestManyUpdatesDoNotStopChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var checks atomic.Int64
+		s := Settings{Backends: urls("a"), Check: Check{
+			Probe:    func(context.Context, *Backend) error { checks.Add(1); return nil },
+			Interval: 2 * time.Second, Timeout: time.Second, DownAfter: 1, UpAfter: 1}}
+		p := NewPool(s)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go p.RunChecks(ctx)
+		for range 1000 { // 100 s
+			time.Sleep(100 * time.Millisecond)
+			p.Update(s)
+		}
+		if n := checks.Load(); n < 45 || n > 50 {
+			t.Errorf("%d checks in 100 s, want about 50", n)
+		}
+		s.Check.Interval = time.Hour
+		p.Update(s)
+		synctest.Wait()
+		checks.Store(0)
+		time.Sleep(time.Minute)
+		if n := checks.Load(); n != 0 {
+			t.Errorf("%d checks after the interval changed to 1 h", n)
+		}
+		s.Check.Interval = time.Second
+		p.Update(s)
+		time.Sleep(time.Second)
+		if n := checks.Load(); n < 1 {
+			t.Error("the shorter interval did not apply at once")
+		}
+	})
+}
+
+func TestUpdateKeepsState(t *testing.T) {
+	p := newPool(config.RoundRobin, "a", "b")
+	a, b := p.backends[0], p.backends[1]
+	p.setDown("a")
+	p.Pick() // b
+	p.Update(Settings{Strategy: config.LeastRequests, Backends: urls("c", "b", "a", "b")})
+	if p.backends[1] != b || p.backends[2] != a || a.up || b.open != 1 {
+		t.Error("a backend with the same URL lost its state")
+	}
+	if p.backends[3] == b || !p.backends[0].up || !p.backends[3].up || p.strategy != config.LeastRequests {
+		t.Error("new entries must start fresh and up")
+	}
+	p.Release(b) // a request that began before the update
+	if st, _ := p.Status(); len(st) != 4 || st[1] != (Status{"http://b", true, 0}) || st[2] != (Status{"http://a", false, 0}) {
+		t.Errorf("status %+v", st)
+	}
+}
+
+// Many goroutines do everything at the same time. In the end nothing is open.
+func TestConcurrentUse(t *testing.T) {
 	for _, strategy := range []string{config.RoundRobin, config.LeastRequests} {
-		p := mkPool(strategy, 2)
-		p.Backends()[1].SetHealthy(false)
+		p := newPool(strategy, "a", "b", "c")
 		var wg sync.WaitGroup
-		var mu sync.Mutex
-		misses := 0
-		for g := 0; g < 8; g++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for i := 0; i < 20000; i++ {
-					b, rel, ok := p.Pick()
-					if !ok || b != p.Backends()[0] {
-						mu.Lock()
-						misses++
-						mu.Unlock()
+		var wrong atomic.Int64
+		for range 8 {
+			wg.Go(func() {
+				for range 5000 {
+					b := p.Pick()
+					if b == nil {
+						wrong.Add(1)
 						continue
 					}
-					rel()
+					switch rand.IntN(4) {
+					case 0:
+						p.Failed(b, errors.New("x"))
+						if o := p.Retry([]*Backend{b}); o != nil {
+							p.Release(o)
+						}
+					case 1:
+						p.checked(b, Check{DownAfter: 1, UpAfter: 1}, nil)
+					default:
+						p.Answered(b)
+					}
+					p.Release(b)
 				}
-			}()
+			})
 		}
+		wg.Go(func() {
+			for i := range 500 {
+				names := []string{"a", "b", "c"}
+				p.Update(Settings{Strategy: strategy, Backends: urls(names[:1+i%3]...), Check: Check{DownAfter: 1, UpAfter: 1}})
+			}
+		})
 		wg.Wait()
-		if misses != 0 {
-			t.Errorf("%s: %d picks missed the healthy backend", strategy, misses)
+		st, _ := p.Status()
+		for _, s := range st {
+			if s.Open != 0 {
+				t.Errorf("%s: %d requests open on %s at the end", strategy, s.Open, s.URL)
+			}
 		}
-	}
-}
-
-func TestCheckerOnChange(t *testing.T) {
-	p := mkPool(config.RoundRobin, 1)
-	b := p.Backends()[0]
-	fail := errors.New("down")
-	var cur error = fail
-	c := NewChecker(p, func(context.Context, *Backend) error { return cur }, 2, 1, 0)
-	type ev struct {
-		up  bool
-		err error
-	}
-	var evs []ev
-	c.OnChange = func(got *Backend, up bool, err error) {
-		if got != b {
-			t.Errorf("OnChange backend = %v", got.URL)
+		if wrong.Load() != 0 {
+			t.Errorf("%s: %d requests got no backend", strategy, wrong.Load())
 		}
-		evs = append(evs, ev{up, err})
-	}
-	ctx := context.Background()
-	c.Check(ctx) // 1 failure: still up, no event
-	if len(evs) != 0 {
-		t.Fatalf("event after one failure: %v", evs)
-	}
-	c.Check(ctx) // 2 failures: down
-	c.Check(ctx) // still down: no second event
-	cur = nil
-	c.Check(ctx) // up after 1 success
-	if len(evs) != 2 || evs[0].up || evs[0].err != fail || !evs[1].up || evs[1].err != nil {
-		t.Fatalf("events = %+v, want down(err) then up(nil)", evs)
 	}
 }

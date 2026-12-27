@@ -28,8 +28,37 @@ func TestParseGood(t *testing.T) {
 	if c.Routes[1].Auth.Type != "none" || c.Pools["web"].Strategy != RoundRobin || c.Pools["web"].HealthCheck != CheckHTTP {
 		t.Errorf("defaults not applied: %+v %+v", c.Routes[1], c.Pools["web"])
 	}
+	if p := c.Pools["web"]; time.Duration(p.ConnectTimeout) != time.Second || time.Duration(p.ResponseTimeout) != 30*time.Second {
+		t.Errorf("timeout defaults: %+v", p)
+	}
 	if time.Duration(c.Health.Interval) != 2*time.Second || c.Health.DownAfter != 3 || c.Health.UpAfter != 2 {
 		t.Errorf("health defaults = %+v", c.Health)
+	}
+}
+
+func TestTimeouts(t *testing.T) {
+	parse := func(pool string) (Pool, error) {
+		c, err := Parse([]byte(`{"listen":":1","pools":{"p":{"backends":["http://a"],`+pool+`}},"routes":[{"name":"r","path_prefix":"/","pool":"p"}]}`), nil)
+		if err != nil {
+			return Pool{}, err
+		}
+		return c.Pools["p"], nil
+	}
+	for in, want := range map[string][2]time.Duration{
+		`"protocol":"http1"`:                                 {time.Second, 30 * time.Second},
+		`"protocol":"h2c"`:                                   {time.Second, 0}, // gRPC streams can stay quiet for long
+		`"protocol":"h2c","response_timeout":"3s"`:           {time.Second, 3 * time.Second},
+		`"connect_timeout":"100ms","response_timeout":"60s"`: {100 * time.Millisecond, time.Minute},
+	} {
+		p, err := parse(in)
+		if err != nil || time.Duration(p.ConnectTimeout) != want[0] || time.Duration(p.ResponseTimeout) != want[1] {
+			t.Errorf("%s: %v %v %v, want %v", in, time.Duration(p.ConnectTimeout), time.Duration(p.ResponseTimeout), err, want)
+		}
+	}
+	for _, in := range []string{`"connect_timeout":"-1s"`, `"response_timeout":"-1s"`} {
+		if _, err := parse(in); err == nil {
+			t.Errorf("%s: want an error", in)
+		}
 	}
 }
 
