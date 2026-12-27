@@ -43,7 +43,9 @@ not claimed. Every number in this file comes from a test or from
   path has a dot segment or a control character, or when a backend could read
   it as the path of another route: `//admin`, `/x/..%2fadmin`, `/admin;x`,
   `/ADMIN`. So the JWT and rate limit of a route cover each path that the
-  backend serves for it. `X-Original-URL` and `X-Rewrite-URL` do not pass.
+  backend serves for it. `X-Original-URL` and `X-Rewrite-URL` do not pass,
+  and neither do headers like `X_Forwarded_For`, which some backends read as
+  `X-Forwarded-For`.
 - **Metrics**: `GET /metrics` in the Prometheus text format: request counts
   by route and code, a latency histogram per route, backend health.
 
