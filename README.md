@@ -39,6 +39,13 @@ not claimed. Every number in this file comes from a test or from
 - **Hot reload**: SIGHUP re-reads the file. A valid file swaps the routing
   state atomically. Requests in flight finish on the old state. An invalid
   file is logged and the old config keeps serving.
+- **One reading of a path**: ferry never changes a path. It answers 400 when a
+  path has a dot segment or a control character, or when a backend could read
+  it as the path of another route: `//admin`, `/x/..%2fadmin`, `/admin;x`,
+  `/ADMIN`. So the JWT and rate limit of a route cover each path that the
+  backend serves for it. `X-Original-URL` and `X-Rewrite-URL` do not pass,
+  and neither do headers like `X_Forwarded_For`, which some backends read as
+  `X-Forwarded-For`.
 - **Metrics**: `GET /metrics` in the Prometheus text format: request counts
   by route and code, a latency histogram per route, backend health.
 
@@ -71,7 +78,7 @@ not claimed. Every number in this file comes from a test or from
 | `trusted_proxies` | IPs or CIDR ranges whose `X-Forwarded-For` is believed (default none) |
 | `health` | `interval` (2s), `timeout` (1s), `path` (`/`), `down_after` (3), `up_after` (2) |
 | `pools.<name>` | `backends` (http or https URLs), `strategy` (`round_robin`, `least_requests`), `protocol` (`http1`, `h2c`, `h2`), `tls_ca_file`, `tls_server_name` |
-| `routes[]` | `name`, `host` (empty = any), `path_prefix`, `pool`, `rate_limit` (`rate` per second, `burst`), `auth` (`type` `none` or `jwt`, `secret_env`, `require_exp`) |
+| `routes[]` | `name`, `host` (empty = any), `path_prefix` (`/v1` and `/v1/` are the same), `pool`, `rate_limit` (`rate` per second, `burst`), `auth` (`type` `none` or `jwt`, `secret_env`, `require_exp`) |
 
 The JWT secret is read from the environment variable named in `secret_env`,
 never from the file. Unknown fields are an error.
