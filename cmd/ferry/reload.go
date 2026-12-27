@@ -33,6 +33,8 @@ type Reloader struct {
 	mu  sync.Mutex // serializes reloads
 	cur atomic.Pointer[generation]
 	tls atomic.Pointer[tls.Config]
+
+	active sync.WaitGroup // handlers that run, WebSocket tunnels included
 }
 
 // NewReloader loads the first config and starts its health checks.
@@ -102,6 +104,8 @@ func (r *Reloader) Reload() error {
 
 // ServeHTTP implements http.Handler.
 func (r *Reloader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	r.active.Add(1)
+	defer r.active.Done()
 	r.cur.Load().srv.ServeHTTP(w, req)
 }
 
