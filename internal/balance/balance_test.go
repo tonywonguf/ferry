@@ -152,11 +152,11 @@ func TestFailuresInARow(t *testing.T) {
 	a, gone := p.backends[0], errors.New("gone")
 	fail := func(n int) {
 		for range n {
-			p.Failed(a, gone)
+			p.Failed(a, 0, gone)
 		}
 	}
 	fail(4)
-	p.Answered(a)
+	p.Answered(a, 0, false)
 	fail(4)
 	if !a.up || events != nil {
 		t.Fatalf("up %v, events %v: an answer in between must reset the count", a.up, events)
@@ -165,7 +165,7 @@ func TestFailuresInARow(t *testing.T) {
 	if a.up || !reflect.DeepEqual(events, []string{"a false gone"}) {
 		t.Fatalf("up %v, events %v, want one event", a.up, events)
 	}
-	p.Answered(a) // a late answer is not a health check
+	p.Answered(a, 0, false) // a late answer is not a health check
 	if a.up {
 		t.Error("an answer marked the backend up")
 	}
@@ -185,7 +185,7 @@ func TestUpNeedsNewChecks(t *testing.T) {
 		p.checked(a, c, nil)
 	}
 	for range 5 {
-		p.Failed(a, errors.New("x"))
+		p.Failed(a, 0, errors.New("x"))
 	}
 	if p.checked(a, c, nil); a.up {
 		t.Error("up after one good check")
@@ -295,14 +295,14 @@ func TestUpdateKeepsState(t *testing.T) {
 		t.Error("new entries must start fresh and up")
 	}
 	p.Release(b) // a request that began before the update
-	if st, _ := p.Status(); len(st) != 4 || st[1] != (Status{"http://b", true, 0}) || st[2] != (Status{"http://a", false, 0}) {
+	if st, _ := p.Status(); len(st) != 4 || st[1] != (Status{"http://b", true, 0, 0}) || st[2] != (Status{"http://a", false, 0, 0}) {
 		t.Errorf("status %+v", st)
 	}
 }
 
 // Many goroutines do everything at the same time. In the end nothing is open.
 func TestConcurrentUse(t *testing.T) {
-	for _, strategy := range []string{config.RoundRobin, config.LeastRequests} {
+	for _, strategy := range []string{config.RoundRobin, config.LeastRequests, config.PeakEWMA} {
 		p := newPool(strategy, "a", "b", "c")
 		var wg sync.WaitGroup
 		var wrong atomic.Int64
@@ -316,14 +316,14 @@ func TestConcurrentUse(t *testing.T) {
 					}
 					switch rand.IntN(4) {
 					case 0:
-						p.Failed(b, errors.New("x"))
+						p.Failed(b, 0, errors.New("x"))
 						if o := p.Retry([]*Backend{b}); o != nil {
 							p.Release(o)
 						}
 					case 1:
 						p.checked(b, Check{DownAfter: 1, UpAfter: 1}, nil)
 					default:
-						p.Answered(b)
+						p.Answered(b, 0, false)
 					}
 					p.Release(b)
 				}

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"sync/atomic"
+	"time"
 
 	"github.com/tonywonguf/ferry/internal/balance"
 )
@@ -74,9 +75,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	var tried []*balance.Backend
 	for {
 		call.use(t.Pool, b)
+		clock := startClock(t.Pool.UsesLatency(), body)
 		resp, err := t.Base.RoundTrip(attempt(req, b, body))
 		if err == nil {
-			t.Pool.Answered(b)
+			t.Pool.Answered(b, clock.took(body), resp.StatusCode >= 500)
 			return resp, nil
 		}
 		// The first three are not the fault of the backend.
@@ -89,7 +91,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if !connectionFailed(err) {
 			return nil, err
 		}
-		t.Pool.Failed(b, err)
+		t.Pool.Failed(b, clock.took(body), err)
 		tried = append(tried, b)
 		if len(tried) == maxAttempts || !repeatable(req, body, err) {
 			return nil, err
@@ -98,6 +100,36 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
+}
+
+// clock measures how long a backend works on a request. A backend cannot answer
+// before the client has sent the whole body, so the time starts at the end of
+// the body. The zero clock is off.
+type clock struct{ start time.Time }
+
+func startClock(on bool, body *clientBody) clock {
+	if !on {
+		return clock{}
+	}
+	if body != nil {
+		body.timed.Store(true)
+	}
+	return clock{time.Now()}
+}
+
+// took returns the time until now, or -1 when it is not known.
+func (c clock) took(body *clientBody) time.Duration {
+	switch {
+	case c.start.IsZero():
+		return -1
+	case body == nil:
+		return time.Since(c.start)
+	}
+	end := body.end.Load()
+	if end == nil {
+		return -1 // the answer came before the end of the body
+	}
+	return time.Since(*end)
 }
 
 // attempt returns a copy of req for one backend.
@@ -160,6 +192,8 @@ type clientBody struct {
 	read   atomic.Bool // a backend may have got a part of the body
 	broken atomic.Bool // the client sent a bad body or went away
 	closed atomic.Bool // the attempt is over
+	timed  atomic.Bool // note the end of the body
+	end    atomic.Pointer[time.Time]
 }
 
 func (b *clientBody) Read(p []byte) (int, error) {
@@ -168,7 +202,12 @@ func (b *clientBody) Read(p []byte) (int, error) {
 		return 0, http.ErrBodyReadAfterClose
 	}
 	n, err := b.ReadCloser.Read(p)
-	if err != nil && err != io.EOF && !b.closed.Load() {
+	if err == io.EOF {
+		if b.timed.Load() {
+			now := time.Now()
+			b.end.CompareAndSwap(nil, &now)
+		}
+	} else if err != nil && !b.closed.Load() {
 		b.broken.Store(true)
 	}
 	return n, err

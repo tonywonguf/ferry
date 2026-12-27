@@ -355,6 +355,38 @@ func TestConnectTimeout(t *testing.T) {
 	}
 }
 
+// With peak_ewma a slow backend and a backend that fails at once get almost no
+// traffic, and both come back when they work again.
+func TestPeakEWMA(t *testing.T) {
+	var bad atomic.Bool
+	bad.Store(true)
+	var toBad, toSlow atomic.Int64
+	serve := func(h http.HandlerFunc) string {
+		s := httptest.NewServer(h)
+		t.Cleanup(s.Close)
+		return host(s)
+	}
+	fine := func(http.ResponseWriter, *http.Request) { time.Sleep(2 * time.Millisecond) }
+	failing := serve(func(w http.ResponseWriter, r *http.Request) {
+		if bad.Load() {
+			toBad.Add(1)
+			w.WriteHeader(500)
+			return
+		}
+		fine(w, r)
+	})
+	slow := serve(func(w http.ResponseWriter, r *http.Request) {
+		toSlow.Add(1)
+		time.Sleep(100 * time.Millisecond)
+	})
+	f := startFerry(t, poolCfg(`"strategy":"peak_ewma",`, `"health":{"interval":"1h"},`, serve(fine), failing, slow, serve(fine)))
+	r := load(t, f, 1000, 3*time.Second)()
+	if r.Requests < 2500 || toBad.Load() > 30 || toSlow.Load() > 30 || r.Errors != toBad.Load() {
+		t.Errorf("%d requests, %d failed, %d to the failing and %d to the slow backend", r.Requests, r.Errors, toBad.Load(), toSlow.Load())
+	}
+	t.Logf("%d requests, %d to the failing and %d to the slow backend\n%s", r.Requests, toBad.Load(), toSlow.Load(), grepLines(f.metrics(t), "ferry_backend_latency"))
+}
+
 // A gRPC client opens a stream, sends one message and waits for the answer. The
 // backend dies. The client must get an error, and not wait for ever.
 func TestDeadBackendEndsAnOpenStream(t *testing.T) {
