@@ -19,19 +19,16 @@ import (
 // maxAttempts is the largest number of backends that see one request.
 const maxAttempts = 3
 
-var (
-	// ErrNoBackend means that the pool is empty.
-	ErrNoBackend = errors.New("no backend")
-	// ErrClient means that the client broke off its own request.
-	ErrClient = errors.New("the client did not finish the request")
-)
+// slowUpload is the time after which a client that still sends its body holds
+// no slot of the backend.
+const slowUpload = 100 * time.Millisecond
+
+// ErrClient means that the client broke off its own request.
+var ErrClient = errors.New("the client did not finish the request")
 
 // Call is one request of a client. It holds the backend that the request uses,
-// so that the backend counts as busy until the handler ends.
-type Call struct {
-	pool    *balance.Pool
-	backend *balance.Backend
-}
+// so that the request counts as open until the handler ends.
+type Call struct{ lease *balance.Lease }
 
 type callKey struct{}
 
@@ -41,16 +38,15 @@ func WithCall(r *http.Request) (*http.Request, *Call) {
 	return r.WithContext(context.WithValue(r.Context(), callKey{}, c)), c
 }
 
-func (c *Call) use(p *balance.Pool, b *balance.Backend) {
+func (c *Call) use(l *balance.Lease) {
 	c.End()
-	c.pool, c.backend = p, b
+	c.lease = l
 }
 
 // End gives the backend free.
 func (c *Call) End() {
-	if c.backend != nil {
-		c.pool.Release(c.backend)
-		c.backend = nil
+	if c.lease != nil {
+		c.lease.Release()
 	}
 }
 
@@ -68,17 +64,23 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil && req.Body != http.NoBody {
 		body = &clientBody{ReadCloser: req.Body}
 	}
-	b := t.Pool.Pick()
-	if b == nil {
-		return nil, ErrNoBackend
+	lease, err := t.Pool.Pick(req.Context())
+	if err != nil {
+		return nil, err
 	}
 	var tried []*balance.Backend
 	for {
-		call.use(t.Pool, b)
-		clock := startClock(t.Pool.UsesLatency(), body)
-		resp, err := t.Base.RoundTrip(attempt(req, b, body))
+		call.use(lease)
+		var start time.Time
+		if lease.Timed {
+			start = time.Now()
+		}
+		if body != nil {
+			defer body.watch(lease)()
+		}
+		resp, err := t.Base.RoundTrip(attempt(req, lease.Backend, body))
 		if err == nil {
-			t.Pool.Answered(b, clock.took(body), resp.StatusCode >= 500)
+			lease.Answered(took(start, body), resp.StatusCode >= 500)
 			return resp, nil
 		}
 		// The first three are not the fault of the backend.
@@ -91,45 +93,32 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if !connectionFailed(err) {
 			return nil, err
 		}
-		t.Pool.Failed(b, clock.took(body), err)
-		tried = append(tried, b)
+		lease.Failed(took(start, body), err)
+		tried = append(tried, lease.Backend)
 		if len(tried) == maxAttempts || !repeatable(req, body, err) {
 			return nil, err
 		}
-		if b = t.Pool.Retry(tried); b == nil {
+		if lease, _ = t.Pool.Retry(req.Context(), tried); lease == nil {
 			return nil, err
 		}
 	}
 }
 
-// clock measures how long a backend works on a request. A backend cannot answer
-// before the client has sent the whole body, so the time starts at the end of
-// the body. The zero clock is off.
-type clock struct{ start time.Time }
-
-func startClock(on bool, body *clientBody) clock {
-	if !on {
-		return clock{}
+// took returns how long the backend worked on the request, or -1 when that is
+// not known. A backend cannot answer before it has the whole body, so the time
+// starts at the end of the body. A zero start means that nobody asks.
+func took(start time.Time, body *clientBody) time.Duration {
+	if start.IsZero() {
+		return -1
 	}
 	if body != nil {
-		body.timed.Store(true)
+		end := body.end.Load()
+		if end == nil {
+			return -1 // the answer came before the end of the body
+		}
+		start = *end
 	}
-	return clock{time.Now()}
-}
-
-// took returns the time until now, or -1 when it is not known.
-func (c clock) took(body *clientBody) time.Duration {
-	switch {
-	case c.start.IsZero():
-		return -1
-	case body == nil:
-		return time.Since(c.start)
-	}
-	end := body.end.Load()
-	if end == nil {
-		return -1 // the answer came before the end of the body
-	}
-	return time.Since(*end)
+	return time.Since(start)
 }
 
 // attempt returns a copy of req for one backend.
@@ -192,8 +181,19 @@ type clientBody struct {
 	read   atomic.Bool // a backend may have got a part of the body
 	broken atomic.Bool // the client sent a bad body or went away
 	closed atomic.Bool // the attempt is over
-	timed  atomic.Bool // note the end of the body
-	end    atomic.Pointer[time.Time]
+	lease  atomic.Pointer[balance.Lease]
+	end    atomic.Pointer[time.Time] // the end of the body, for a timed lease
+}
+
+// watch connects the body to the attempt that sends it. The caller must call
+// the result when the attempt is over.
+func (b *clientBody) watch(l *balance.Lease) (stop func()) {
+	b.lease.Store(l)
+	if !l.Limited {
+		return func() {}
+	}
+	t := time.AfterFunc(slowUpload, l.SlowUpload)
+	return func() { t.Stop() }
 }
 
 func (b *clientBody) Read(p []byte) (int, error) {
@@ -203,9 +203,15 @@ func (b *clientBody) Read(p []byte) (int, error) {
 	}
 	n, err := b.ReadCloser.Read(p)
 	if err == io.EOF {
-		if b.timed.Load() {
-			now := time.Now()
-			b.end.CompareAndSwap(nil, &now)
+		// The transport can read the end more than one time.
+		if l := b.lease.Swap(nil); l != nil {
+			if l.Timed {
+				now := time.Now()
+				b.end.Store(&now)
+			}
+			if l.Limited {
+				l.Uploaded()
+			}
 		}
 	} else if err != nil && !b.closed.Load() {
 		b.broken.Store(true)

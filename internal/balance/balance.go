@@ -3,6 +3,8 @@
 package balance
 
 import (
+	"context"
+	"errors"
 	"net/url"
 	"slices"
 	"sync"
@@ -30,6 +32,7 @@ type Backend struct {
 
 	up   bool
 	open int    // requests that use the backend, until their handlers end
+	busy int    // requests that wait for the response header (see Lease)
 	turn uint64 // when it was picked the last time, as a count of picks
 
 	latency latency // only for peak_ewma
@@ -41,8 +44,11 @@ type Backend struct {
 // Settings are the parts of a pool that a reload can change.
 type Settings struct {
 	Strategy string
-	Backends []*url.URL
-	Check    Check
+	// MaxInflight is the largest number of requests that may wait for the
+	// response header of one backend at the same time. 0 means no limit.
+	MaxInflight int
+	Backends    []*url.URL
+	Check       Check
 }
 
 // Pool is a set of backends. One mutex guards all of its state.
@@ -53,6 +59,8 @@ type Pool struct {
 
 	mu       sync.Mutex
 	strategy string
+	limit    int // MaxInflight
+	line     line
 	check    Check
 	backends []*Backend // replaced as a whole, so a copy of the slice stays valid
 	picks    uint64
@@ -65,6 +73,8 @@ type Pool struct {
 type Stats struct {
 	Repeated uint64 // attempts that were repeated
 	NoBudget uint64 // attempts that were not, because the budget was empty
+	Refused  uint64 // requests that got no slot in time
+	Waiting  int    // requests in the line at this moment
 }
 
 // NewPool returns a pool whose backends are up.
@@ -90,43 +100,51 @@ func (p *Pool) Update(s Settings) {
 		}
 		next = append(next, b)
 	}
-	p.strategy, p.check, p.backends = s.Strategy, s.Check, next
+	p.strategy, p.limit, p.check, p.backends = s.Strategy, s.MaxInflight, s.Check, next
+	p.serveLine()
 	select {
 	case p.updated <- struct{}{}:
 	default:
 	}
 }
 
-// Pick returns the backend for a new request, or nil when the pool is empty.
-// The caller must call Release when it is done with the backend.
-func (p *Pool) Pick() *Backend {
+// ErrNoBackend means that the pool is empty.
+var ErrNoBackend = errors.New("no backend")
+
+// Pick returns the backend for a new request. The caller must call Release when
+// it is done with the lease. If all backends are full, Pick waits in the line.
+func (p *Pool) Pick(ctx context.Context) (*Lease, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.tokens = min(p.tokens+retryRatio, retryReserve)
-	return p.pick(nil)
+	return p.pickOrWait(ctx, nil)
 }
 
 // Retry returns another backend for a request that failed on the backends in
-// tried. It returns nil when there is none, or when the budget is empty.
-func (p *Pool) Retry(tried []*Backend) *Backend {
+// tried. It returns an error when there is none, or when the budget is empty.
+func (p *Pool) Retry(ctx context.Context, tried []*Backend) (*Lease, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.tokens < 1 {
 		p.stats.NoBudget++
-		return nil
+		p.mu.Unlock()
+		return nil, ErrNoBackend
 	}
-	b := p.pick(tried)
-	if b != nil {
-		p.tokens--
-		p.stats.Repeated++
+	p.tokens-- // before the wait, or many waiting requests take the same token
+	l, err := p.pickOrWait(ctx, tried)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err != nil {
+		p.tokens = min(p.tokens+1, retryReserve)
+		return nil, err
 	}
-	return b
+	p.stats.Repeated++
+	return l, nil
 }
 
 // pick chooses a backend that is up and not in tried. If no backend is up, it
 // uses all of them: a wrong health check must not turn away requests that the
-// backends could answer.
-func (p *Pool) pick(tried []*Backend) *Backend {
+// backends could answer. If a backend fits but has no free slot, pick returns
+// nil and full.
+func (p *Pool) pick(tried []*Backend) (l *Lease, full bool) {
 	var now time.Time
 	var unknown float64
 	if p.strategy == config.PeakEWMA {
@@ -154,57 +172,29 @@ func (p *Pool) pick(tried []*Backend) *Backend {
 		if (someUp && !b.up) || slices.Contains(tried, b) {
 			continue
 		}
+		if p.limit > 0 && b.busy >= p.limit {
+			full = true
+			continue
+		}
 		// The lowest cost wins, then the one that was not picked for longer.
 		if c := cost(b); best == nil || c < bestCost || (c == bestCost && b.turn < best.turn) {
 			best, bestCost = b, c
 		}
 	}
-	if best != nil {
-		p.picks++
-		best.turn = p.picks
-		best.open++
+	if best == nil {
+		return nil, full
 	}
-	return best
-}
-
-// Release ends the use of a backend that Pick returned.
-func (p *Pool) Release(b *Backend) {
-	p.mu.Lock()
-	b.open--
-	p.mu.Unlock()
-}
-
-// UsesLatency reports whether the strategy needs the time of each answer.
-// Without it ferry can save two clock reads for each request.
-func (p *Pool) UsesLatency() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.strategy == config.PeakEWMA
-}
-
-// Answered notes that a backend sent a response, with any status code. took is
-// the time from the end of the request to the response header, or negative if
-// it is not known. bad means a 5xx.
-func (p *Pool) Answered(b *Backend, took time.Duration, bad bool) {
-	p.mu.Lock()
-	b.failures = 0
-	p.learn(b, took, bad)
-	p.mu.Unlock()
-}
-
-// Failed notes that an attempt got no response because of the backend.
-func (p *Pool) Failed(b *Backend, took time.Duration, err error) {
-	p.mu.Lock()
-	b.failures++
-	p.learn(b, took, true)
-	down := b.up && b.failures >= failuresToDown
-	if down {
-		b.up, b.goodChecks = false, 0
-	}
-	p.mu.Unlock()
-	if down && p.OnChange != nil {
-		p.OnChange(b, false, err)
-	}
+	p.picks++
+	best.turn = p.picks
+	best.open++
+	best.busy++
+	return &Lease{
+		Backend: best,
+		Timed:   p.strategy == config.PeakEWMA,
+		Limited: p.limit > 0,
+		pool:    p,
+		busy:    true,
+	}, false
 }
 
 // Status is the state of one backend for the metrics page.
@@ -212,6 +202,7 @@ type Status struct {
 	URL     string
 	Up      bool
 	Open    int
+	Busy    int
 	Latency time.Duration // the average of peak_ewma, or 0
 }
 
@@ -222,7 +213,9 @@ func (p *Pool) Status() ([]Status, Stats) {
 	now := time.Now()
 	var out []Status
 	for _, b := range p.backends {
-		out = append(out, Status{b.URL.String(), b.up, b.open, time.Duration(b.latency.at(now, 0) * float64(time.Second))})
+		out = append(out, Status{b.URL.String(), b.up, b.open, b.busy, time.Duration(b.latency.at(now, 0) * float64(time.Second))})
 	}
-	return out, p.stats
+	st := p.stats
+	st.Waiting = p.line.waiters.Len()
+	return out, st
 }

@@ -55,7 +55,7 @@ func TestTimeouts(t *testing.T) {
 			t.Errorf("%s: %v %v %v, want %v", in, time.Duration(p.ConnectTimeout), time.Duration(p.ResponseTimeout), err, want)
 		}
 	}
-	for _, in := range []string{`"connect_timeout":"-1s"`, `"response_timeout":"-1s"`} {
+	for _, in := range []string{`"connect_timeout":"-1s"`, `"response_timeout":"-1s"`, `"max_inflight":-1`} {
 		if _, err := parse(in); err == nil {
 			t.Errorf("%s: want an error", in)
 		}
