@@ -128,14 +128,16 @@ func (p *Pool) Retry(ctx context.Context, tried []*Backend) (*Lease, error) {
 		p.mu.Unlock()
 		return nil, ErrNoBackend
 	}
+	p.tokens-- // before the wait, or many waiting requests take the same token
 	l, err := p.pickOrWait(ctx, tried)
-	if err == nil {
-		p.mu.Lock()
-		p.tokens--
-		p.stats.Repeated++
-		p.mu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err != nil {
+		p.tokens = min(p.tokens+1, retryReserve)
+		return nil, err
 	}
-	return l, err
+	p.stats.Repeated++
+	return l, nil
 }
 
 // pick chooses a backend that is up and not in tried. If no backend is up, it

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -321,5 +322,66 @@ func TestLine(t *testing.T) {
 		if got := strings.Join(order, " "); got != "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19" {
 			t.Errorf("order %s", got)
 		}
+	})
+}
+
+// The body can end after the attempt: the transport still reads it when the
+// backend has answered or the client has gone away. That must take no slot.
+func TestLateEndOfTheBody(t *testing.T) {
+	for name, end := range map[string]func(*Lease){
+		"answered": func(l *Lease) { l.Answered(-1, false) },
+		"released": func(l *Lease) { l.Release() },
+	} {
+		p := NewPool(Settings{Backends: urls("a"), MaxInflight: 1})
+		l, err := p.Pick(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.SlowUpload()
+		end(l)
+		l.Uploaded()
+		if b, _ := p.Status(); b[0].Busy != 0 {
+			t.Errorf("%s, then the end of the body: %d slots in use", name, b[0].Busy)
+		}
+		l.Release()
+	}
+}
+
+// Many requests fail at the same time and wait for a slot at another backend.
+// They must not take more tokens than there are.
+func TestWaitingRetriesDoNotOverdraw(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := NewPool(Settings{Backends: urls("a", "b"), MaxInflight: 1})
+		p.tokens = 3
+		var held []*Lease
+		for range 2 {
+			l, _ := p.Pick(t.Context())
+			held = append(held, l)
+		}
+		before := p.tokens
+		var got atomic.Int64
+		for range 20 {
+			go func() {
+				if l, err := p.Retry(t.Context(), []*Backend{held[0].Backend}); err == nil {
+					got.Add(1)
+					l.Release()
+				}
+			}()
+		}
+		synctest.Wait()
+		held[1].Release()
+		synctest.Wait()
+		time.Sleep(time.Second)
+		if n := got.Load(); n != 3 || p.tokens < 0 {
+			t.Errorf("%d repeats with %.1f tokens, %.1f tokens left", n, before, p.tokens)
+		}
+		// A retry that gets no backend costs nothing.
+		p.tokens = 1
+		other, _ := p.Pick(t.Context())
+		if _, err := p.Retry(t.Context(), []*Backend{held[0].Backend}); err == nil || p.tokens < 1 {
+			t.Errorf("error %v, %.1f tokens left, want 1 or more", err, p.tokens)
+		}
+		other.Release()
+		held[0].Release()
 	})
 }
