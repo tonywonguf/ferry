@@ -31,4 +31,5 @@ changed files (see docs/mutation.md).
 - [x] 6.1 Buffer pool, GC target, no write timer. One run without each part, and the published build with the same GC target
 
 ## 7. Numbers
-- [x] 7.1 Old proofs at a higher load, final runs, README with diagram, limits and feature map, archive of this change
+- [x] 7.1 Old proofs at a higher load, README with diagram, limits and feature map, archive of this change
+- [ ] 7.2 Final runs, and their tables in the README

@@ -200,6 +200,11 @@ go test -race -count=1 ./...   # the first three layers below
 
 ## Benchmark
 
+This section describes the version before the change "stay up" (commit `7371c25`),
+with two physical cores. The baseline of that change is in
+[`bench/results/20261227-baseline`](bench/results/20261227-baseline/report.md), next to nginx, HAProxy and
+Caddy. `bench/final.sh` measures the old and the new version. Its tables follow here.
+
 Source: [`bench/results/20261210T160241Z/`](bench/results/20261210T160241Z/) (raw JSON lines per run, `load.log`, `machine.txt`,
 `report.md`). Reproduce with `HOST=<ssh host> bench/run.sh` (default `RUNS=5`).
 

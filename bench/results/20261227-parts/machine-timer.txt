@@ -1,0 +1,35 @@
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 4800H with Radeon Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+CPU(s) scaling MHz:                      61%
+kernel: 6.12.118+deb13-amd64
+clock source: hpet
+governor: schedutil
+cores: backend 2,4, proxy 6,7 (2 threads), generator 10,12,14
+ferry builds: bufgc=bin2/v2 nowb=bin2/nowb noping=bin2/noping noping2=bin2/noping2 oldgc=bin/ferry-oldgc
+loadavg at start: 3.21 3.37 3.78 1/1318 1666713
+run 1 done 22:41:10 loadavg 3.96 3.52 3.81
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 4800H with Radeon Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+CPU(s) scaling MHz:                      48%
+kernel: 6.12.118+deb13-amd64
+clock source: hpet
+governor: schedutil
+cores: backend 2,4, proxy 6,7 (2 threads), generator 10,12,14
+ferry builds: bufgc=bin2/v2 nowb=bin2/nowb noping=bin2/noping noping2=bin2/noping2 oldgc=bin/ferry-oldgc
+loadavg at start: 3.98 3.89 3.88 1/1306 1676546
+run 2 done 22:48:06 loadavg 4.13 3.97 3.91
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 4800H with Radeon Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+CPU(s) scaling MHz:                      57%
+kernel: 6.12.118+deb13-amd64
+clock source: hpet
+governor: schedutil
+cores: backend 2,4, proxy 6,7 (2 threads), generator 10,12,14
+ferry builds: bufgc=bin2/v2 nowb=bin2/nowb noping=bin2/noping noping2=bin2/noping2 oldgc=bin/ferry-oldgc
+loadavg at start: 4.00 3.66 3.77 2/1302 1687435

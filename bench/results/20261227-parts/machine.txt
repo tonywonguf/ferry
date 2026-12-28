@@ -1,0 +1,48 @@
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 4800H with Radeon Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+CPU(s) scaling MHz:                      54%
+kernel: 6.12.118+deb13-amd64
+clock source: hpet
+governor: schedutil
+cores: backend 2,4, proxy 6,7 (2 threads), generator 10,12,14
+ferry builds: old=bin/ferry-old oldgc=bin/ferry-oldgc new=bin2/v0 buf=bin2/v1 bufgc=bin2/v2 bufgcpgo=bin2/v3
+loadavg at start: 3.08 3.22 5.14 1/1324 1599576
+run 1 done 22:20:30 loadavg 3.70 3.25 4.73
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 4800H with Radeon Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+CPU(s) scaling MHz:                      56%
+kernel: 6.12.118+deb13-amd64
+clock source: hpet
+governor: schedutil
+cores: backend 2,4, proxy 6,7 (2 threads), generator 10,12,14
+ferry builds: old=bin/ferry-old oldgc=bin/ferry-oldgc new=bin2/v0 buf=bin2/v1 bufgc=bin2/v2 bufgcpgo=bin2/v3
+loadavg at start: 4.04 3.74 4.73 1/1325 1607387
+run 2 done 22:30:05 loadavg 3.26 3.13 4.08
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 4800H with Radeon Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+CPU(s) scaling MHz:                      55%
+kernel: 6.12.118+deb13-amd64
+clock source: hpet
+governor: schedutil
+cores: backend 2,4, proxy 6,7 (2 threads), generator 10,12,14
+ferry builds: old=bin/ferry-old oldgc=bin/ferry-oldgc new=bin2/v0 buf=bin2/v1 bufgc=bin2/v2 bufgcpgo=bin2/v3
+loadavg at start: 3.96 3.52 3.81 2/1318 1668237
+run 3 done 22:44:56 loadavg 4.06 3.72 3.82
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 4800H with Radeon Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+CPU(s) scaling MHz:                      65%
+kernel: 6.12.118+deb13-amd64
+clock source: hpet
+governor: schedutil
+cores: backend 2,4, proxy 6,7 (2 threads), generator 10,12,14
+ferry builds: old=bin/ferry-old oldgc=bin/ferry-oldgc new=bin2/v0 buf=bin2/v1 bufgc=bin2/v2 bufgcpgo=bin2/v3
+loadavg at start: 4.13 3.97 3.91 1/1550 1678838
+run 4 done 22:52:08 loadavg 4.00 3.66 3.77
