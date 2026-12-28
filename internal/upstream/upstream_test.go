@@ -401,4 +401,7 @@ func TestNoSampleForAnEarlyAnswer(t *testing.T) {
 	if b, _ := p.Status(); b[0].Latency != 0 {
 		t.Errorf("latency %v from an answer without a known start", b[0].Latency)
 	}
+	if d := took(time.Now(), &clientBody{}); d >= 0 {
+		t.Errorf("a body that is not sent gives the latency %v", d)
+	}
 }

@@ -1,0 +1,75 @@
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 4800H with Radeon Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+CPU(s) scaling MHz:                      57%
+kernel: 6.12.118+deb13-amd64
+clock source: hpet
+governor: schedutil
+cores: backend 2,4, proxy 6,7 (2 threads), generator 10,12,14
+nginx:stable sha256:e38f19fdb95f2f09268fab841119340c89ff53e83833ae4d47a1d80b68a2e7a6 2026-12-19 02:18:03.409933275 +0000 UTC
+haproxy:lts sha256:a2b66321a528f40afe2a3c8a5e9348da6e4d665f224f263d0642b04e7eb441b5 2026-12-19 02:14:19.762101282 +0000 UTC
+caddy:2 sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424 2026-11-05 19:37:08.620385055 +0000 UTC
+ferry builds: old=bin/ferry-old m4std=bin/ferry-m4std m4=bin/ferry-m4
+loadavg at start: 11.77 7.14 5.14 1/1268 1415432
+run 1 done 20:59:39 loadavg 3.05 3.43 4.03
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 4800H with Radeon Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+CPU(s) scaling MHz:                      63%
+kernel: 6.12.118+deb13-amd64
+clock source: hpet
+governor: schedutil
+cores: backend 2,4, proxy 6,7 (2 threads), generator 10,12,14
+nginx:stable sha256:e38f19fdb95f2f09268fab841119340c89ff53e83833ae4d47a1d80b68a2e7a6 2026-12-19 02:18:03.409933275 +0000 UTC
+haproxy:lts sha256:a2b66321a528f40afe2a3c8a5e9348da6e4d665f224f263d0642b04e7eb441b5 2026-12-19 02:14:19.762101282 +0000 UTC
+caddy:2 sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424 2026-11-05 19:37:08.620385055 +0000 UTC
+ferry builds: old=bin/ferry-old m4std=bin/ferry-m4std m4=bin/ferry-m4
+loadavg at start: 6.45 5.76 4.93 2/1301 1478031
+run 2 done 21:15:58 loadavg 2.83 3.47 4.27
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 4800H with Radeon Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+CPU(s) scaling MHz:                      52%
+kernel: 6.12.118+deb13-amd64
+clock source: hpet
+governor: schedutil
+cores: backend 2,4, proxy 6,7 (2 threads), generator 10,12,14
+nginx:stable sha256:e38f19fdb95f2f09268fab841119340c89ff53e83833ae4d47a1d80b68a2e7a6 2026-12-19 02:18:03.409933275 +0000 UTC
+haproxy:lts sha256:a2b66321a528f40afe2a3c8a5e9348da6e4d665f224f263d0642b04e7eb441b5 2026-12-19 02:14:19.762101282 +0000 UTC
+caddy:2 sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424 2026-11-05 19:37:08.620385055 +0000 UTC
+ferry builds: old=bin/ferry-old m4std=bin/ferry-m4std m4=bin/ferry-m4
+loadavg at start: 9.55 11.17 9.52 1/1279 1540200
+run 3 done 21:49:44 loadavg 4.98 5.10 6.86
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 4800H with Radeon Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+CPU(s) scaling MHz:                      56%
+kernel: 6.12.118+deb13-amd64
+clock source: hpet
+governor: schedutil
+cores: backend 2,4, proxy 6,7 (2 threads), generator 10,12,14
+nginx:stable sha256:e38f19fdb95f2f09268fab841119340c89ff53e83833ae4d47a1d80b68a2e7a6 2026-12-19 02:18:03.409933275 +0000 UTC
+haproxy:lts sha256:a2b66321a528f40afe2a3c8a5e9348da6e4d665f224f263d0642b04e7eb441b5 2026-12-19 02:14:19.762101282 +0000 UTC
+caddy:2 sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424 2026-11-05 19:37:08.620385055 +0000 UTC
+ferry builds: old=bin/ferry-old m4std=bin/ferry-m4std m4=bin/ferry-m4
+loadavg at start: 6.22 9.35 8.96 1/1286 1578883
+run 4 done 22:16:48 loadavg 3.08 3.22 5.14
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 4800H with Radeon Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+CPU(s) scaling MHz:                      71%
+kernel: 6.12.118+deb13-amd64
+clock source: hpet
+governor: schedutil
+cores: backend 2,4, proxy 6,7 (2 threads), generator 10,12,14
+nginx:stable sha256:e38f19fdb95f2f09268fab841119340c89ff53e83833ae4d47a1d80b68a2e7a6 2026-12-19 02:18:03.409933275 +0000 UTC
+haproxy:lts sha256:a2b66321a528f40afe2a3c8a5e9348da6e4d665f224f263d0642b04e7eb441b5 2026-12-19 02:14:19.762101282 +0000 UTC
+caddy:2 sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424 2026-11-05 19:37:08.620385055 +0000 UTC
+ferry builds: old=bin/ferry-old m4std=bin/ferry-m4std m4=bin/ferry-m4
+loadavg at start: 3.24 3.13 4.07 1/1272 1650209
+run 5 done 22:40:07 loadavg 3.49 3.43 3.80
